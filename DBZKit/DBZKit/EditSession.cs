@@ -3,7 +3,7 @@ using DrGero.IO;
 namespace DBZKit
 {
     /// <summary>
-    /// The private, editable copy of the loaded ROM that the Engine tools, Sprite editor and Sound tabs all work on. "Apply to DBZKit" hands the
+    /// The private, editable copy of the loaded ROM that the Gameplay, Engine, Sprite editor and Sound pages all work on. "Apply to DBZKit" hands the
     /// edited bytes back to the main window (so the viewers show them); "Save ROM As..." writes them to disk, defaulting to the opened ROM's
     /// own folder and file name.
     /// </summary>
@@ -60,9 +60,13 @@ namespace DBZKit
         }
 
         /// <summary>Writes the edited ROM to a file the user picks. Picking the ROM that was opened is refused, so it stays untouched.</summary>
+        /// <summary>Raised just before the ROM is written: pages that commit edits after a short typing delay write them now.</summary>
+        public event Action? Saving;
+
         public void SaveAs(IWin32Window? owner)
         {
             if (Rom == null) return;
+            Saving?.Invoke();
             string? suggest = SavePath ?? Path;
             using var dlg = new SaveFileDialog
             {

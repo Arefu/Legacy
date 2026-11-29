@@ -114,20 +114,37 @@ format and touching every one of those. **Not recommended.**
   default table (section 3) and start a new game.
 
 ## 8. Tooling
-DBZKit > Tools > Engine tools implements sections 3, 4 and 6 (steps 1 and 4): edit the default party and
-abilities, add display rows (relocation + the 18 literals + the row limit are handled), add abilities, all on a
-private ROM copy. Verified headlessly against the real ROM: table round trips, relocation, and reads after
+DBZKit's Gameplay pages (Party, Abilities, Characters & forms) implement sections 3, 4 and 6 (steps 1 and 4): edit the
+default party and abilities, add display rows (relocation + the 18 literals + the row limit are handled), add, rename
+and delete abilities, all on DBZKit's working ROM copy. Deleting is only offered for added abilities (14+): later ones
+move down and the default party's ability lists are remapped (a save made earlier keeps the old numbers). Verified headlessly against the real ROM: table round trips, relocation, and reads after
 relocation. The swap-in-game mechanic (section 4) needs no tool -- it is the existing script opcode.
 
-## Ability animations vs sprite records (added 2026-09-20)
-- Each ability's OnUse spends EP then runs animation N; the animation's init does `entity+0x4C = spriteRecord + K`. Stock map: BigBang/Burning/KiBlast/Masenko/ScatterShot K=156, Kamehameha/SpecialBeam/SwordBlast K=364, SpiritBomb K=380 (HIGH certainty; see `AbilityRequirements.Stock`).
-- `AbilityRequirements.Check` warns when a form lacks 4 valid frame pointers at K. MEDIUM/LOW certainty: vanilla Slot 0 (Kamehameha) and Slot 3 (Sword Blast) also trip it, so either vanilla reads garbage there or the check is too strict. Test in an emulator before trusting it.
+## How animations pick their frames (worked out 2026-11-29, `DrGero/AnimationCheck.cs`)
+1. An animation state's Enter sets `entity+0x4C = spriteRecord + 0x4C + 16*group` (record = `g_CharacterSpriteIndex[sprite]`).
+2. Its Update steps the frame number `entity+0x14`; `entity+0x10` is the facing (0 down, 1 up, 2 left, 3 right).
+3. Every frame `sub_8007A84` takes `descriptor = *(entity+0x4C + 4*facing) + 12*frame` (each facing points at an ARRAY of 12-byte
+   descriptors `{s8 x, s8 y, u8 w, u8 h, u32 attr, ResourceHeader* tiles}`) and `sub_8007772` decompresses its tiles to VRAM.
+
+So an animation needs all four facings of its group to point at arrays with at least as many frames as it steps through, inside the
+sprite's own record (past a short record the bytes are the next sprite's). Groups and frame counts, from each state's Enter/Update:
+player Ki Blast g5 x3, Scatter Shot g5 x2, Masenko / Big Bang / Burning g5 x1, Kamehameha / Special Beam Cannon g18 x1,
+Sword Blast g18 x4, Spirit Bomb g19 x1; enemy ki blast g5 x2, wave shot g6 x4, small shot / bomb throw g8 x4, fire breath g7 x4,
+grab g19 x4, punches g6/g7/g8 x4, swoop g6 x4, Ladybug energy g6 x4 (cycles: the decompiler hides the `& 3`).
+
+The starting party is not the whole story: scripts move a slot to other forms with `SetCharacterTransformation(slot, sprite)`
+(found with `ScriptScan.FormAssignments`), e.g. Gohan's sprite 57 is replaced by 53 on the first map, and Trunks' 135 by 128/129/132.
+So a slot is checked in every form it can be in (start, script-assigned, and their transformation links). Checked on the stock game:
+every enemy/attack pair passes; for the party only Gohan's Kamehameha in his starting form (57) and his Saiyan-armour form (55) lack the
+pose, and Gohan's ability buttons unlock with story progress (HUD_UpdateAbilityPanel), so he presumably doesn't have it yet there.
+DBZKit shows each problem with a "Fix..." link that opens the Sprite editor on that sprite and group (groups the record doesn't have
+yet are offered as "empty: add frames"; writing copies the record with room for groups 0-20).
 - Default-party edits only apply to a NEW GAME and only reach disk via Save ROM As.
-- Animation picker (Engine tools > Abilities, "Animation" column): stock OnUse is a 24-byte routine with `movs r1,#ANIM`; picking another animation writes a 24-byte clone to free space (tail-call via `ldr r3,[pc]; bx r3`, because free space is beyond BL's +-4 MB reach) and repoints OnUse. HIGH certainty on the byte patterns (verified on the ROM), untested in an emulator. Only animations 34, 44-51 are offered (their init and block are known); EP cost is left alone (IsReady has its own copy of the cost).
+- Animation picker (Gameplay > Abilities, "Animation"): stock OnUse is a 24-byte routine with `movs r1,#ANIM`; picking another animation writes a 24-byte clone to free space (tail-call via `ldr r3,[pc]; bx r3`, because free space is beyond BL's +-4 MB reach) and repoints OnUse. HIGH certainty on the byte patterns (verified on the ROM), untested in an emulator. Only animations 34, 44-51 are offered (their init and block are known); EP cost is left alone (IsReady has its own copy of the cost).
 - PNG -> frames (the Sprite editor tab): PNG -> blob {u32 1, u32 size, literal-only JCALG1 stream} + 12-byte descriptor {xoff,yoff,w,h,attr0|attr1<<16,ptr}. Two things the engine REQUIRES (found by crash, 2026-09-20; HIGH, decoder run in an emulator + IDA): (1) the game's JCALG1 decoder (IWRAM 0x3000000) never initialises its literal width, so every stream must start with the 9-bit literal-size op 0 0 1 0000 0 1 or it decodes junk and smashes the stack; (2) a record slot points at an ARRAY of descriptors indexed by frame (sub_800775A: *(rec+0x4C+4*dir) + 12*frameIdx; walk cycles use 0-1, the ki-blast pose 0-2), so writing one descriptor makes frameIdx 1+ read junk. WriteFrameArray writes as many descriptors as the stock array had. 'Write into ROM copy' copies the sprite record to free space and fills the chosen group.
 
 ## New transformation abilities (added 2026-09-20)
-Engine tools > Abilities > "Add transformation ability..." (`DrGero/TransformationAbility.cs`) adds a NEW ability entry that turns the active
+Gameplay > Abilities > "New transformation..." (`DrGero/TransformationAbility.cs`) adds a NEW ability entry that turns the active
 character straight into a chosen display row (e.g. Goku base -> a new SSJ God row) for an EP cost, without touching the stock Transformation.
 
 - Stock Transformation (`isReady` 0x080134F2, `onUse` 0x080134C0/0x0801353C, both identical for abilities 11 and 12) only plays animation 0x25

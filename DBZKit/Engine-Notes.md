@@ -201,15 +201,22 @@ Cell (Z14 A3, enemy stat 25, sprite 30) has an enemy action object `{EnemyAction
 is the dialog that runs when he is beaten. The end of that 55-entry sequence is "Hercule is now an available
 character!", a script, then "Journal Updated!". The script does `PushByte 4; Step 91` = **ClearCharacterInParty(slot 4)**,
 which removes Goku permanently. Changing the step byte at file offset **0x3EC738** from 0x5B (91) to 0x4F (79,
-SetCharacterInParty) keeps him. DBZKit's Engine tools has this as a checked, reversible patch. (HIGH that this is
+SetCharacterInParty) keeps him. DBZKit (Engine > Patches) has this as a checked, reversible patch. (HIGH that this is
 the removal; not run in an emulator, and nothing else was found that clears him.) It also shows enemy action
 objects DO fire -- at least this one, on defeat.
 
-## 8. DBZKit: the "Engine tools" tab
-`DBZKit/EngineToolsPanel.cs` (a tab, loaded when a ROM is opened) over `DrGero/EngineTables.cs`: default party (stats and abilities), display rows
-(add/copy, with sprite preview), the ability table (add/copy), verified patches (Keep Goku, debug menu on title
-idle), and a map-table extender. All edits go to a private ROM copy; "Apply to DBZKit" hands it back, "Save ROM As"
-writes it. Dragon Radar reads the map table's location and count from the ROM, so it loads extended ROMs.
+## 8. DBZKit: the Gameplay and Engine pages
+`DBZKit/GameplayPages.cs` over `DrGero/EngineTables.cs` (replaced the single "Engine tools" tab, 2026-11-29). Sidebar:
+- **Gameplay > Party**: the six NEW GAME slots (form, stats, four ability buttons with icons, sprite/ability warnings).
+- **Gameplay > Abilities**: create (copy, or a transformation), edit (name, HUD icons, animation, raw pointers), delete
+  (custom abilities only; party slots are remapped), give to a party slot. Names live in a DBZKit block in the ROM
+  (`DrGero/AbilityNames.cs`, magic "DBZKANM1"); the game never reads it.
+- **Gameplay > Characters & forms**: the display rows (sprite, portrait, transformation links, advanced fields), add a copy.
+- **Gameplay > Enemies**: enemy stats and AI (`DBZKit/EnemyAiEditor.cs`, `src/DBZLOG2/docs/enemy_ai.md`).
+- **Engine > Patches** (EnginePatches.All: Keep Goku, debug menu on title idle) and **Engine > Map table** (extender).
+New engine-level tools go in the Engine section (add the page in DBZKit.cs and a line in NavigationBar.Known).
+Every page edits the shared EditSession ROM and marks it unsaved; File > Save As writes it. Dragon Radar reads the map
+table's location and count from the ROM, so it loads extended ROMs.
 
 ## 9. Legacy's dialogue tree now covers NPCs and enemies
 Legacy used to index dialogue only from triggers, items and objects (76 trigger dialogues), so it missed **242 town-NPC

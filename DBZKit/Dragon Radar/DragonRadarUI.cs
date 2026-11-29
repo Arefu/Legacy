@@ -3590,8 +3590,14 @@ namespace Dragon_Radar
             if (dialog.ShowDialog() != DialogResult.OK)
                 return;
 
-            _rom = ROM.FromFile(dialog.FileName);
-            var configs = GameLibrary.LoadAll("games/");
+            OpenRom(dialog.FileName);
+        }
+
+        /// <summary>Opens a ROM file (File > Open, or a path given on the command line).</summary>
+        public void OpenRom(string path)
+        {
+            _rom = ROM.FromFile(path);
+            var configs = GameLibrary.LoadAll(Path.Combine(AppContext.BaseDirectory, "games"));
             _game = GameFactory.Detect(_rom, configs);
 
             if (_game == null)

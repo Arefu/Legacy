@@ -47,7 +47,7 @@ Per row: `Sequencer_RunChannelEffect` clears each channel's handler bits, restor
 row the per-tick handler (slide / vibrato / portamento / envelope / retrigger) runs. Voices are committed every tick (`AudioVoice_CommitPendingChanges`).
 
 ## DBZKit: the "Sound" tab
-`DrGero/Audio.cs` (tables, WAV, song read/write, JSON), `DrGero/AudioXm.cs` (XM) and `DrGero/AudioRender.cs` (`SongRenderer`, a re-implementation of the game's sequencer + mixer used for playback; renders a song to 16-bit stereo at 15978 Hz, output = clamp(sum(sample*vol) >> 6) like `sub_80236F0`). Playback (play/pause/stop/seek/volume/loop) is `DBZKit/AudioPanel.cs` over winmm (`WaveOutPlayer.cs`). The Engine tools, Sprite editor and Sound tabs share one ROM copy (`EditSession`). SFX and instruments: play, export WAV, replace from WAV
+`DrGero/Audio.cs` (tables, WAV, song read/write, JSON), `DrGero/AudioXm.cs` (XM) and `DrGero/AudioRender.cs` (`SongRenderer`, a re-implementation of the game's sequencer + mixer used for playback; renders a song to 16-bit stereo at 15978 Hz, output = clamp(sum(sample*vol) >> 6) like `sub_80236F0`). Playback (play/pause/stop/seek/volume/loop) is `DBZKit/AudioPanel.cs` over winmm (`WaveOutPlayer.cs`). The Gameplay, Engine, Sprite editor and Sound pages share one ROM copy (`EditSession`). SFX and instruments: play, export WAV, replace from WAV
 (8/16/24-bit, any channels; converted to mono 8-bit, halved until it fits 65535 samples and <= 32 kHz, written at the end of the ROM).
 Songs: export/import **XM** and **JSON**. XM keeps notes, note-off, instruments (samples, loops, ping-pong), volume, pan, tempo, sample
 offset, retrigger (E9x), speed/BPM; the envelope/vibrato/tremolo/slide/portamento effects are dropped (counted in the status line). JSON is lossless.

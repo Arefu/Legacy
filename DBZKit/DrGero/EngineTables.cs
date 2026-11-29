@@ -106,6 +106,20 @@ namespace DrGero.Engine
             ["Big Bang Attack", "Burning Attack", "Ki Blast", "Kamehameha", "Masenkoball", "(none)", "Hercules",
              "Energy Punch", "Scatter Shot", "Special Beam Cannon", "Spirit Bomb", "Transformation", "Transformation (B)", "Sword Blast"];
 
+        /// <summary>
+        /// Names for the 22 stock forms (display rows), by sprite id, read off the sprites (2026-11-29). Only some party members have
+        /// Scouter entries, so most forms have no name in the ROM. "(b)" variants look the same and differ in portrait or links.
+        /// </summary>
+        public static readonly IReadOnlyDictionary<int, string> OriginalFormNames = new Dictionary<int, string>
+        {
+            [53] = "Gohan (kid)", [55] = "Gohan (Saiyan armour)", [56] = "Gohan (Saiyan armour, b)", [57] = "Gohan",
+            [58] = "Gohan (Super Saiyan 2)", [59] = "Gohan (Super Saiyan)", [103] = "Piccolo", [104] = "Piccolo (no cape)",
+            [137] = "Vegeta", [138] = "Vegeta (b)", [139] = "Vegeta (Super Saiyan)", [140] = "Vegeta (Super Saiyan, b)",
+            [128] = "Trunks (jacket)", [129] = "Trunks (armour)", [130] = "Trunks (armour, Super Saiyan)", [132] = "Trunks (armour, b)",
+            [133] = "Trunks (armour, Super Saiyan, b)", [134] = "Trunks (jacket, Super Saiyan)", [135] = "Trunks",
+            [60] = "Goku", [61] = "Goku (Super Saiyan)", [72] = "Hercule",
+        };
+
         private static uint U32(ROM r, int o) => BitConverter.ToUInt32(r.ReadBytesAt(o, 4));
         private static void W32(ROM r, int o, uint v) => r.WriteBytesAt(o, BitConverter.GetBytes(v));
         private static int FileOffset(uint romAddress) => (int)(romAddress & 0x00FFFFFF);
@@ -221,74 +235,49 @@ namespace DrGero.Engine
         {
             RelocateAbilityTable(rom);
             int n = AbilityCount(rom);
-            if (n >= AbilityCapacity) throw new InvalidOperationException($"The ability table is limited to {AbilityCapacity} entries.");
+            // The last slot is AbilityNames' marker, so one fewer ability fits.
+            if (n >= AbilityNames.MarkerSlot) throw new InvalidOperationException($"The ability table is limited to {AbilityNames.MarkerSlot} entries.");
             rom.WriteBytesAt(AbilityTableAddress(rom) + n * AbilityEntry.Size, e.ToBytes());
             return n;
         }
-    }
 
-    /// <summary>
-    /// Which sprite-record block each stock ability's animation reads. CERTAINTY: HIGH for the offsets (decompiled each
-    /// animation's init: it does `entity+0x4C = spriteRecord + K`); MEDIUM for "missing block => crash/garbage" (not run in an emulator).
-    /// Block K is 4 consecutive frame-descriptor pointers at record+K. Ability 7 (Energy Punch, anim 43) is unknown -> no requirement listed.
-    /// </summary>
-    public static class AbilityRequirements
-    {
-        public sealed record Need(int Animation, int EpCost, int BlockOffset);
+        /// <summary>The "(none)" ability: what an empty ability button uses.</summary>
+        public const int NoAbility = 5;
 
-        public static readonly IReadOnlyDictionary<int, Need> Stock = new Dictionary<int, Need>
+        /// <summary>
+        /// Removes an ability DBZKit added (stock abilities 0-13 stay: the engine and the empty button use their indices). Later
+        /// entries move down one; the default party's ability lists are remapped (a slot that used the removed one gets "(none)"),
+        /// and so are the stored names. A save made with the old list keeps the old numbers. The table length is where IsReady
+        /// stops being a ROM pointer, so the freed last entry is zeroed.
+        /// </summary>
+        public static void DeleteAbility(ROM rom, int index)
         {
-            [0] = new(46, 10, 156), [1] = new(47, 6, 156), [2] = new(34, 2, 156), [3] = new(48, 2, 364),
-            [4] = new(45, 4, 156), [8] = new(44, 12, 156), [9] = new(49, 2, 364), [10] = new(51, 10, 380), [13] = new(50, 5, 364),
-        };
+            int n = AbilityCount(rom);
+            if (index < OriginalAbilityCount) throw new InvalidOperationException("Stock abilities (0-13) can't be deleted: the engine uses their numbers.");
+            if (index >= n) throw new ArgumentOutOfRangeException(nameof(index));
+            var names = AbilityNames.ReadAll(rom, n);
+            int table = AbilityTableAddress(rom);
+            for (int i = index; i < n - 1; i++)
+                rom.WriteBytesAt(table + i * AbilityEntry.Size, rom.ReadBytesAt(table + (i + 1) * AbilityEntry.Size, AbilityEntry.Size));
+            rom.ZeroBytes(table + (n - 1) * AbilityEntry.Size, AbilityEntry.Size);
 
-        private const int CharacterSpriteIndex = 0x3B4E74;
-
-        private static bool IsRomPtr(uint v, ROM r) => v is >= 0x08000000 and < 0x0A000000 && (int)(v & 0x00FFFFFF) + 12 <= r.Length;
-
-        /// <summary>True when the sprite's record has 4 valid frame pointers at <paramref name="blockOffset"/>.</summary>
-        public static bool SpriteHasBlock(ROM rom, int spriteId, int blockOffset)
-        {
-            uint rec = BitConverter.ToUInt32(rom.ReadBytesAt(FrameImport.IndexAddress(rom) + spriteId * 4, 4));
-            if (!IsRomPtr(rec, rom)) return false;
-            int r = (int)(rec & 0x00FFFFFF);
-            for (int i = 0; i < 4; i++)
+            var party = ReadDefaultParty(rom);
+            for (int s = 0; s < party.Count; s++)
             {
-                uint fp = BitConverter.ToUInt32(rom.ReadBytesAt(r + blockOffset + i * 4, 4));
-                if (!IsRomPtr(fp, rom)) return false;
-                var d = rom.ReadBytesAt((int)(fp & 0x00FFFFFF), 12);
-                if (d[2] == 0 || d[3] == 0 || d[2] % 8 != 0 || d[3] % 8 != 0) return false;
+                for (int a = 0; a < 4; a++)
+                {
+                    int v = party[s].Abilities[a];
+                    party[s].Abilities[a] = (byte)(v == index ? NoAbility : v > index ? v - 1 : v);
+                }
+                WriteDefaultSlot(rom, s, party[s]);
             }
-            return true;
-        }
-
-        /// <summary>Human-readable problems for a slot: every form reachable from its display row, times each assigned ability.</summary>
-        public static List<string> Check(ROM rom, PartySlot slot, int slotIndex, IReadOnlyList<DisplayRow> rows)
-        {
-            var problems = new List<string>();
-            var forms = new HashSet<int>();
-            var queue = new Queue<int>([slot.DisplayIndex]);
-            while (queue.Count > 0)
-            {
-                int i = queue.Dequeue();
-                if (i < 0 || i >= rows.Count || !forms.Add(i)) continue;
-                queue.Enqueue(rows[i].TransformedIndex); queue.Enqueue(rows[i].DetransformedIndex);
-            }
-            var table = RosterTables.ReadAbilities(rom);
-            foreach (int a in slot.Abilities.Distinct())
-            {
-                int block = -1;
-                if (a < table.Count && AbilityAnimations.Get(rom, table[a]) is int anim) block = AbilityAnimations.BlockOf(anim);
-                else if (Stock.TryGetValue(a, out var need)) block = need.BlockOffset;
-                if (block < 0) continue;
-                string name = a < RosterTables.OriginalAbilityNames.Length ? RosterTables.OriginalAbilityNames[a] : $"Custom ability {a}";
-                foreach (int f in forms.Order())
-                    if (!SpriteHasBlock(rom, rows[f].SpriteId, block))
-                        problems.Add($"Slot {slotIndex}: '{name}' needs frames at sprite-record +{block} but form row {f} (sprite {rows[f].SpriteId}) has none -- likely crash/garbled when used. (The Sprite editor tab imports PNGs into that block.)");
-            }
-            return problems;
+            names.RemoveAt(index);
+            // Names past the removed one shift down; a default name ("Custom ability 15") would now be wrong, so keep them explicit.
+            AbilityNames.WriteAll(rom, names);
         }
     }
+
+    // (Whether a sprite has the frames an ability's animation shows: AnimationCheck, which replaced AbilityRequirements.)
 
     /// <summary>One verified, reversible byte patch.</summary>
     public sealed record BytePatch(string Name, string Description, int Offset, byte[] Original, byte[] Patched)

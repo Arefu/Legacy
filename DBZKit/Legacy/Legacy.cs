@@ -697,7 +697,7 @@ namespace Legacy
             _originalRomLength = _rom!.Length;
 
             // The ROM's own code says where the map table is and how many maps there are, so ROMs whose table was
-            // relocated/extended (DBZKit > Engine tools) are read correctly.
+            // relocated/extended (DBZKit Gameplay/Engine pages) are read correctly.
             uint mapTableAddr = MapEntriesAddr;
             int mapCount = MapCount;
             try

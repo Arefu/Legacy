@@ -36,7 +36,28 @@ namespace DBZKit
 
             AddEditorTab("Sound", new AudioPanel(_session));
             AddEditorTab("Sprite editor", _spriteEditor = new SpriteEditorPanel(_session));
-            AddEditorTab("Engine tools", new EngineToolsPanel(_session));
+            // Gameplay pages (party, abilities, forms, enemies) and Engine pages (patches, map table); see GameplayPages.cs.
+            var party = new PartyPage(_session);
+            var abilities = new AbilitiesPage(_session);
+            AddEditorTab("Party", party);
+            AddEditorTab("Abilities", abilities);
+            AddEditorTab("Characters & forms", new FormsPage(_session));
+            var enemies = new EnemyAiEditor(_session);
+            AddEditorTab("Enemies", enemies);
+            // "Fix..." on a missing animation: open the Sprite editor on that sprite and the group the animation reads.
+            void OpenSprite(int sprite, DrGero.Engine.AnimationCheck.Need need)
+            {
+                DBZKit_TabControl.SelectedTab = DBZKit_TabControl.TabPages.Cast<TabPage>().First(t => t.Text == "Sprite editor");
+                _spriteEditor.Open(sprite, need);
+            }
+            party.OpenSprite = abilities.OpenSprite = enemies.OpenSprite = OpenSprite;
+            AddEditorTab("Engine patches", new PatchesPage(_session));
+            AddEditorTab("Map table", new MapTablePage(_session));
+            party.OpenAbility = i =>
+            {
+                DBZKit_TabControl.SelectedTab = DBZKit_TabControl.TabPages.Cast<TabPage>().First(t => t.Text == "Abilities");
+                abilities.Select(i);
+            };
             BuildAttractEditing();
             BuildShell();
             FormClosed += (_, _) => _browser.Dispose();

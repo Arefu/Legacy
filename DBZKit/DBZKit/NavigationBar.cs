@@ -22,13 +22,19 @@ namespace DBZKit
         {
             ["Sprite editor"] = ("Editors", "Sprites"),
             ["Sound"] = ("Editors", "Sound & music"),
-            ["Engine tools"] = ("Editors", "Characters & abilities"),
+            ["Party"] = ("Gameplay", "Party"),
+            ["Abilities"] = ("Gameplay", "Abilities"),
+            ["Characters & forms"] = ("Gameplay", "Characters & forms"),
+            ["Enemies"] = ("Gameplay", "Enemies"),
+            ["Engine patches"] = ("Engine", "Patches"),
+            ["Map table"] = ("Engine", "Map table"),
             ["Intro"] = ("Boot screens", "Intro"),
             ["Attract Mode"] = ("Boot screens", "Attract mode"),
             ["Title Screen"] = ("Boot screens", "Title screen"),
             ["Credits"] = ("Boot screens", "Credits"),
         };
-        private static readonly string[] Sections = ["Assets", "Editors", "Boot screens"];
+        // New tool pages go in Known with one of these sections ("Engine" is the place for future engine-level tools).
+        private static readonly string[] Sections = ["Assets", "Gameplay", "Editors", "Engine", "Boot screens"];
 
         private sealed record Entry(string Text, string? Count, TabPage? Page)
         {

@@ -118,13 +118,13 @@ namespace DBZKit
 
         private static string GroupName(int n)
         {
-            int off = FrameImport.FirstGroup + n * FrameImport.GroupSize;
-            // The ROM has no names for these: a group is just a slot in the sprite record. What we know of each comes from which code reads
-            // it (walking reads group 0; the ability functions read the groups at +0x9C, +0x16C and +0x17C), so they are described by
-            // that, not by game names that would need translating.
-            string what = off switch
+            // The ROM has no names for these: a group is just a slot in the sprite record (record + 0x4C + 16n). They are described by the
+            // code that reads them: each animation state's Enter points the entity at one group (DrGero.Engine.AnimationCheck has the list).
+            string what = n switch
             {
-                0x4C => "Walk / stand", 0x9C => "Ability pose A", 0x16C => "Ability pose B", 0x17C => "Ability pose C", _ => "Pose",
+                0 => "Stand", 1 => "Walk", 2 or 3 or 4 => "Pose (reactions)", 5 => "Ki blast pose (and Masenko, Big Bang, Burning, Scatter)",
+                6 => "Punch 1 / energy wave / swoop", 7 => "Punch 2 / fire breath", 8 => "Punch 3 / small shot / bomb throw",
+                18 => "Beam pose (Kamehameha, Special Beam Cannon, Sword Blast)", 19 => "Spirit Bomb / grab pose", _ => "Pose",
             };
             return $"Group {n}  -  {what}";
         }
@@ -221,8 +221,8 @@ namespace DBZKit
             _fAllFrames.CheckedChanged += (_, _) => RefreshSlots();
             _fMirror.CheckedChanged += (_, _) => RefreshSlots();
             _fPad.CheckedChanged += (_, _) => RefreshSlots();
-            _fSprite.SelectedIndexChanged += (_, _) => { if (_fFilling) return; Array.Clear(_fPng); _fFrame.Value = 0; FillGroupCombo(); RefreshSlots(); SyncList(); };
-            _fGroup.SelectedIndexChanged += (_, _) => { if (_fFilling) return; Array.Clear(_fPng); _fFrame.Value = 0; RefreshSlots(); };
+            _fSprite.SelectedIndexChanged += (_, _) => { if (_fFilling) return; Array.Clear(_fPng); _fFrame.Value = 0; FillGroupCombo(); RefreshSlots(); SyncList(); ShowWant(); };
+            _fGroup.SelectedIndexChanged += (_, _) => { if (_fFilling) return; Array.Clear(_fPng); _fFrame.Value = 0; RefreshSlots(); ShowWant(); };
             _play.CheckedChanged += (_, _) => { _playFrame = CurrentFrame; _playTimer.Enabled = _play.Checked; _play.Text = _play.Checked ? "Stop" : "Play"; if (!_play.Checked) RefreshSlots(); };
             _playTimer.Tick += (_, _) => PlayStep();
 
@@ -247,7 +247,7 @@ namespace DBZKit
             bar.Controls.AddRange([write, export, exportSprite, importOne, importAll, _importStatus]);
 
             var page = new Panel { Dock = DockStyle.Fill, AutoScroll = true, AutoScrollMinSize = new Size(760, 720) };
-            page.Controls.Add(bar); page.Controls.Add(grid); page.Controls.Add(options); page.Controls.Add(stripRow); page.Controls.Add(head);
+            page.Controls.Add(bar); page.Controls.Add(grid); page.Controls.Add(options); page.Controls.Add(stripRow); page.Controls.Add(_wantText); page.Controls.Add(head);
             page.VisibleChanged += (_, _) => { if (page.Visible) page.AutoScrollPosition = new Point(0, 0); };
             _content.Controls.Add(page);
             _content.Controls.Add(new Splitter { Dock = DockStyle.Left, Width = 4 });
@@ -377,6 +377,33 @@ namespace DBZKit
             if (idx >= 0 && _fSprite.SelectedIndex != idx) _fSprite.SelectedIndex = idx;
         }
 
+        // What another page sent us here to add ("Fix..." on a missing animation): shown as a banner, and its group is offered even when
+        // the sprite's record doesn't have it yet (writing relocates the record with room for groups 0-20).
+        private DrGero.Engine.AnimationCheck.Need? _want;
+        private int _wantSprite = -1;
+        private readonly Label _wantText = new() { Dock = DockStyle.Top, AutoSize = false, Height = 0, Padding = new Padding(8, 6, 8, 6), BackColor = Color.FromArgb(255, 246, 220), UseMnemonic = false };
+
+        /// <summary>Opens the editor on a sprite and group to add the frames an animation needs (the Enemies / Party / Abilities "Fix...").</summary>
+        public void Open(int sprite, DrGero.Engine.AnimationCheck.Need need)
+        {
+            _want = need; _wantSprite = sprite;
+            SelectSprite(sprite);
+            FillGroupCombo();
+            if (need.Group < _fGroup.Items.Count) _fGroup.SelectedIndex = need.Group;
+            ShowWant();
+        }
+
+        private void ShowWant()
+        {
+            bool on = _want != null && _wantSprite == SelectedSprite && _fGroup.SelectedIndex == _want.Group;
+            if (on && _rom != null && DrGero.Engine.AnimationCheck.Check(_rom, _wantSprite, _want!) is null)
+                _wantText.Text = $"Done: this sprite now has the {_want!.What} (group {_want.Group}, {_want.Frames} frame(s) per direction).";
+            else if (on)
+                _wantText.Text = $"Needed here: the {_want!.What}, {_want.Frames} frame(s) in each direction (Down, Up, Left; Right is Left flipped). " +
+                                 "Drop a PNG on each direction below and press Write. With \"Write to ALL frames\" one picture fills every frame.";
+            _wantText.Height = on ? 46 : 0;
+        }
+
         private void FillSpriteCombo(int keep = -1)
         {
             if (_rom == null) return;
@@ -420,11 +447,13 @@ namespace DBZKit
         {
             if (_rom == null || _fSprite.SelectedItem == null) return;
             int keep = Math.Max(0, _fGroup.SelectedIndex);
-            int groups = Math.Max(1, FrameImport.GroupsIn(_rom, SelectedSprite));
+            int have = Math.Max(1, FrameImport.GroupsIn(_rom, SelectedSprite));
+            // A group another page asked for (Fix...) is offered even past the end of the record, so its frames can be added.
+            int groups = _want != null && _wantSprite == SelectedSprite ? Math.Max(have, _want.Group + 1) : have;
             bool was = _fFilling;
             _fFilling = true;
             _fGroup.Items.Clear();
-            for (int n = 0; n < groups; n++) _fGroup.Items.Add(GroupName(n));
+            for (int n = 0; n < groups; n++) _fGroup.Items.Add(GroupName(n) + (n >= have ? "  (empty: add frames)" : ""));
             _fGroup.SelectedIndex = Math.Min(keep, groups - 1);
             _fFilling = was;
         }
@@ -531,13 +560,17 @@ namespace DBZKit
                 foreach (var (slot, c) in all)
                 {
                     sbyte x = _fAuto.Checked ? (sbyte)(-(c.Width - 16) / 2) : (sbyte)_fX.Value, y = _fAuto.Checked ? (sbyte)(8 - c.Height) : (sbyte)_fY.Value;
-                    FrameImport.WriteFrame(_rom, sprite, start + slot * 4, c, x, y, slot == 2 && _fMirror.Checked ? start + 12 : -1, _fAllFrames.Checked ? -1 : CurrentFrame);
+                    // An empty direction has no frame N to replace: write a whole array (4 frames, enough for every animation).
+                    bool empty = FrameImport.SlotFrameCount(_rom, sprite, start + slot * 4) == 0;
+                    FrameImport.WriteFrame(_rom, sprite, start + slot * 4, c, x, y, slot == 2 && _fMirror.Checked ? start + 12 : -1, _fAllFrames.Checked || empty ? -1 : CurrentFrame);
                 }
             }
             catch (Exception ex) { Fail(ex.Message); return; }
             _session.NotifyChanged(this);
             _stripKey = (-1, -1); // frames changed: redraw the strip
+            FillGroupCombo();
             RefreshSlots();
+            ShowWant();
             var problems = FrameImport.Inspect(_rom, sprite).Split('\n').Where(l => l.Contains($"group +0x{start:X}") && (l.Contains("PROBLEM") || l.Contains("BAD") || l.Contains("MISALIGNED"))).ToList();
             if (problems.Count > 0) Fail("Written, but the game may not accept this group:\n\n" + string.Join("\n", problems));
         }

@@ -13,10 +13,11 @@ namespace DrGero
     ///              nothing at level 50, else clamped to [need/128, need/2] where need = the active character's EXP from their level
     ///              to the next (EXP table via sub_800426A). So the number shown in game depends on who is fighting.
     ///   +0x04 s32  max HP (CombatEntity_Create copies it as the starting HP)
-    ///   +0x08 s32  passed on by CombatEntity_Create -> ScouterTarget_Register, but NOT an index into g_ScouterDatabase (it matches
-    ///              the scouter table's statIndex link for 1 of 122 entries). Names come from that table instead (ScouterNames).
+    ///   +0x08 s32  the AI state the enemy starts in (g_AIStateTable index; CombatEntity_Create -> AIBrain_Push). See EnemyAI.
+    ///              Not a scouter index: names come from the scouter table's statIndex link instead (ScouterNames).
     ///   +0x0C u8   STR, +0x0D u8 POW, +0x0E u8 END (the scouter's numbers)
-    ///   +0x0F..+0x17  not mapped (0x80, 0x80/0x60, a ROM pointer)
+    ///   +0x0F u8   physical damage taken (128 = normal, 0 = immune), +0x10 u8 ki damage taken (Combat_CalcDamage, CombatEntity_OnCollision)
+    ///   +0x14 ptr  defeat node: run at 0 HP (g_AINode_DefeatDefault 0x086D2B6C = EXP, smoke, drop; g_AINode_Null 0x086FF3C4 for bosses)
     ///
     /// The table is 109 entries in the US ROM (other data starts right after it), and code reaches it through three literals
     /// (0x0800E79C MapScript_CreateEnemy, 0x08017A38, 0x0801912C GetScouterIndexEntry). <see cref="MakeUnique"/> moves it to free
@@ -36,12 +37,36 @@ namespace DrGero
         private static bool IsMoved(ROM rom, int table) =>
             table >= 8 && rom.ReadBytesAt(table - 8, 4).AsSpan().SequenceEqual(Magic);
 
-        /// <summary>The code literals that hold the table's address (aligned words in the code area pointing at it).</summary>
+        /// <summary>
+        /// File offsets of the 3 code words that hold the table address in the US ROM (MapScript_CreateEnemy 0x0800E79C, 0x08017A38,
+        /// GetScouterIndexEntry 0x0801912C). Code never moves (a move only changes their values), so they are read directly.
+        /// </summary>
+        private static readonly int[] UsLiterals = [0x0E79C, 0x17A38, 0x1912C];
+
+        private static bool ValidLiteral(ROM rom, int lit, uint original)
+        {
+            if (lit + 4 > rom.Length) return false;
+            uint v = (uint)U32(rom, lit);
+            if (v == original) return true;
+            int at = (int)(v & 0x01FFFFFF);
+            return v is >= 0x08000000 and < 0x0A000000 && at >= 8 && at + 4 <= rom.Length && IsMoved(rom, at);
+        }
+
+        /// <summary>The code literals that hold the table's address. The US ROM's are known; another game's profile falls back to
+        /// searching its code area (until its literal offsets are mapped too).</summary>
         private static List<int> Literals(ROM rom, Game game)
         {
-            var found = new List<int>();
-            if (game.ScouterStatsOffset == 0) return found;
+            if (game.ScouterStatsOffset == 0) return [];
             uint original = 0x08000000u | (uint)game.ScouterStatsOffset;
+            if (UsLiterals.All(l => ValidLiteral(rom, l, original))) return [.. UsLiterals];
+            return ScanLiterals(rom, game.ScouterStatsOffset);
+        }
+
+        private static List<int> ScanLiterals(ROM rom, int scouterStatsOffset)
+        {
+            var found = new List<int>();
+            if (scouterStatsOffset == 0) return found;
+            uint original = 0x08000000u | (uint)scouterStatsOffset;
             var b = rom.RawBytes;
             int codeEnd = Math.Min(b.Length, 0x40000); // thumb code lives in the first 256 KB
             for (int o = 0; o + 4 <= codeEnd; o += 4)
@@ -84,6 +109,16 @@ namespace DrGero
             rom.PatchByte(at + 13, (byte)Math.Clamp(e.Pow, 0, 255));
             rom.PatchByte(at + 14, (byte)Math.Clamp(e.End, 0, 255));
         }
+
+        /// <summary>Physical and ki damage taken (+0x0F, +0x10): 128 = normal, 64 = half, 0 = immune.</summary>
+        public static (int Physical, int Ki) DamageTaken(ROM rom, Game game, int index)
+        {
+            var b = rom.ReadBytesAt(TableAddress(rom, game) + index * EntrySize + 0x0F, 2);
+            return (b[0], b[1]);
+        }
+
+        public static void SetDamageTaken(ROM rom, Game game, int index, int physical, int ki) =>
+            rom.WriteBytesAt(TableAddress(rom, game) + index * EntrySize + 0x0F, [(byte)Math.Clamp(physical, 0, 255), (byte)Math.Clamp(ki, 0, 255)]);
 
         public const int MaxLevel = 50;
 
