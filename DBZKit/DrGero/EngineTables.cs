@@ -330,6 +330,17 @@ namespace DrGero.Engine
     /// </summary>
     public static class MapTable
     {
+        /// <summary>Every map entry, read from where the code says the table is (for tools that have no game profile loaded).</summary>
+        public static List<Types.MapEntry> ReadEntries(ROM rom)
+        {
+            var list = new List<Types.MapEntry>();
+            int n = Count(rom);
+            rom.PushPosition(Address(rom));
+            try { for (int i = 0; i < n; i++) list.Add(Types.MapEntry.Read(rom)); }
+            finally { rom.PopPosition(); }
+            return list;
+        }
+
         public const int OriginalAddress = 0x409368, EntrySize = 0x38, OriginalCount = 327, MaxCount = 510;
         public const int CountCode = 0xE0AC;                 // FF 20 xx 30 : MOVS R0,#0xFF ; ADDS R0,#imm (327 = 0xFF + 0x48)
         public static readonly int[] BaseLiterals = [0x5ADC, 0x5D5C, 0xEBD8];
@@ -380,6 +391,7 @@ namespace DrGero.Engine
         {
             int count = Count(rom);
             if (sourceIndex < 0 || sourceIndex >= count) throw new ArgumentOutOfRangeException(nameof(sourceIndex));
+            if (Find(rom, zone, area) >= 0) throw new InvalidOperationException($"Zone {zone} Area {area} already exists: the game loads the first map with that number, so a second one could never be reached.");
             if (count >= MaxCount) throw new InvalidOperationException($"The map table is limited to {MaxCount} entries.");
             Relocate(rom);
             int addr = Address(rom);
@@ -389,5 +401,130 @@ namespace DrGero.Engine
             SetCount(rom, count + 1);
             return count;
         }
+
+        // ---- find / blank map / delete -----------------------------------------------------------------------------------
+        // Maps are found by (zone, area) everywhere (Map_FindEntry: first match, and an unknown pair hangs the game in AssertionFailed):
+        // door/edge triggers, ops 35/36/38/39, save files. Only the new-game literal and the debug menu use the entry's position.
+        public const uint DoorHandler = 0x0800C233, EdgeHandler = 0x0800D9C3;
+        private const int VariationEntrySize = 0x50;
+
+        /// <summary>Index of the map the game would load for (zone, area), or -1.</summary>
+        public static int Find(ROM rom, int zone, int area)
+        {
+            int t = Address(rom);
+            for (int i = 0, n = Count(rom); i < n; i++) { var b = rom.ReadBytesAt(t + i * EntrySize, 2); if (b[0] == zone && b[1] == area) return i; }
+            return -1;
+        }
+
+        /// <summary>Everything that sends the player to (zone, area): doors, edge exits and scripted warps with fixed numbers.</summary>
+        public static List<string> References(ROM rom, int zone, int area)
+        {
+            var refs = new List<string>();
+            int t = Address(rom);
+            int Off(uint p) => p is >= 0x08000000 and < 0x0A000000 ? (int)(p & 0x01FFFFFF) : -1;
+            void Slots(int at, int count, string where)
+            {
+                for (int i = 0; at > 0 && i < count && at + i * 8 + 8 <= rom.Length; i++)
+                {
+                    int rec = Off(U32(rom, at + i * 8 + 4));
+                    if (rec <= 0 || rec + 0x18 > rom.Length) continue;
+                    uint h = U32(rom, rec);
+                    if (h != DoorHandler && h != EdgeHandler) continue;
+                    var b = rom.ReadBytesAt(rec + 0x10, 3);
+                    if (b[1] == zone && b[2] == area) refs.Add($"{where} {(h == DoorHandler ? "door" : "edge exit")} {i}");
+                }
+            }
+            for (int m = 0, n = Count(rom); m < n; m++)
+            {
+                var e = rom.ReadBytesAt(t + m * EntrySize, EntrySize);
+                if (e[0] == 0xFF && e[1] == 0xFF) continue;
+                string where = $"Zone {e[0]} Area {e[1]}";
+                Slots(Off(BitConverter.ToUInt32(e, 0x10)), e[3], where);
+                int arr = Off(BitConverter.ToUInt32(e, 0x2C));
+                for (int v = 0; arr > 0 && v < Math.Max(1, (int)e[2]); v++)
+                {
+                    int ve = Off(U32(rom, arr + v * 4));
+                    if (ve > 0 && ve + VariationEntrySize <= rom.Length) Slots(Off(U32(rom, ve + 0x44)), (int)Math.Min(64, U32(rom, ve + 0x40)), where + $" (layout {v + 1})");
+                }
+            }
+            foreach (var (label, addr) in Quests.ScriptScan.EnumerateScripts(rom.RawBytes))
+                foreach (var (_, index, pushed) in Quests.ScriptScan.Calls(rom.RawBytes, addr))
+                    if (index is 35 or 36 or 38 or 39 && pushed.Length >= 5 && pushed[^5] == zone && pushed[^4] == area)
+                        refs.Add($"{label} (warp script)");
+            int ng = (int)(U32(rom, NewGameEntryLiteral) & 0x01FFFFFF);
+            var start = rom.ReadBytesAt(ng, 2);
+            if (start[0] == zone && start[1] == area) refs.Add("the new game (the game starts there)");
+            return refs;
+        }
+
+        /// <summary>
+        /// Adds an EMPTY map at (zone, area): the template's look (layers, tiles, collision, music), with no doors, people, enemies, items,
+        /// scripts or decorations, and its own layout entry (so editing its doors and decorations doesn't touch the template). Reach it with
+        /// a door or a warp script. Returns the new entry's index.
+        /// </summary>
+        public static int AddBlank(ROM rom, int templateIndex, byte zone, byte area)
+        {
+            int count = Count(rom);
+            if (templateIndex < 0 || templateIndex >= count) throw new ArgumentOutOfRangeException(nameof(templateIndex));
+            if (count >= MaxCount) throw new InvalidOperationException($"The map table is limited to {MaxCount} entries.");
+            if (zone == 0xFF && area == 0xFF) throw new InvalidOperationException("Zone 255 Area 255 is reserved for deleted maps.");
+            if (Find(rom, zone, area) >= 0) throw new InvalidOperationException($"Zone {zone} Area {area} already exists.");
+            Relocate(rom);
+            int addr = Address(rom);
+            var e = rom.ReadBytesAt(addr + templateIndex * EntrySize, EntrySize);
+            int arr = (int)(BitConverter.ToUInt32(e, 0x2C) & 0x01FFFFFF);
+            int firstLayout = (int)(U32(rom, arr) & 0x01FFFFFF);
+            if (arr <= 0 || firstLayout <= 0 || firstLayout + VariationEntrySize > rom.Length) throw new InvalidOperationException("The template map has no layout to copy.");
+            var layout = rom.ReadBytesAt(firstLayout, VariationEntrySize);
+            BitConverter.GetBytes(0).CopyTo(layout, 0x24);   // no decorations
+            BitConverter.GetBytes(0).CopyTo(layout, 0x40);   // no layout triggers (doors)
+            int layoutAt = rom.AllocateFreeSpace(VariationEntrySize);
+            rom.WriteBytesAt(layoutAt, layout);
+            int arrAt = rom.AllocateFreeSpace(4);
+            W32(rom, arrAt, 0x08000000u | (uint)layoutAt);
+
+            e[0] = zone; e[1] = area; e[2] = 1;
+            for (int i = 3; i <= 7; i++) e[i] = 0;                        // no triggers, map scripts, items, objects, gates
+            for (int o = 0x10; o <= 0x20; o += 4) BitConverter.GetBytes(0).CopyTo(e, o);
+            BitConverter.GetBytes(0xDD).CopyTo(e, 0x0C);                  // no name banner
+            BitConverter.GetBytes(0).CopyTo(e, 0x28);                     // always layout 1
+            BitConverter.GetBytes(0x08000000 | arrAt).CopyTo(e, 0x2C);
+            BitConverter.GetBytes(0).CopyTo(e, 0x30);                     // no enter / leave scripts
+            BitConverter.GetBytes(0).CopyTo(e, 0x34);
+            rom.WriteBytesAt(addr + count * EntrySize, e);
+            SetCount(rom, count + 1);
+            return count;
+        }
+
+        /// <summary>Why a map can't be deleted (doors or scripts still lead there, or the game starts there), or null.</summary>
+        public static string? WhyNotDelete(ROM rom, int index)
+        {
+            var e = rom.ReadBytesAt(Address(rom) + index * EntrySize, 2);
+            var refs = References(rom, e[0], e[1]);
+            return refs.Count == 0 ? null : $"{refs.Count} thing(s) still lead there: {string.Join("; ", refs.Take(5))}{(refs.Count > 5 ? "; ..." : "")}. Point them elsewhere first.";
+        }
+
+        /// <summary>
+        /// Deletes a map. One added with DBZKit is removed from the table (later maps move up; the new-game pointer follows); one of the game's
+        /// own becomes a tombstone (Zone 255 Area 255, never matched) so every other map keeps its place. Its data is left in the ROM (copies may
+        /// share it). A save made on that map won't load (the game hangs looking for it).
+        /// </summary>
+        public static void Delete(ROM rom, int index)
+        {
+            int count = Count(rom);
+            if (index < 0 || index >= count) throw new ArgumentOutOfRangeException(nameof(index));
+            if (WhyNotDelete(rom, index) is { } why) throw new InvalidOperationException(why);
+            Relocate(rom);
+            int addr = Address(rom);
+            if (index < OriginalCount) { rom.WriteBytesAt(addr + index * EntrySize, [0xFF, 0xFF]); return; }
+            var start = rom.ReadBytesAt((int)(U32(rom, NewGameEntryLiteral) & 0x01FFFFFF), 2);
+            for (int i = index; i < count - 1; i++) rom.WriteBytesAt(addr + i * EntrySize, rom.ReadBytesAt(addr + (i + 1) * EntrySize, EntrySize));
+            rom.WriteBytesAt(addr + (count - 1) * EntrySize, Enumerable.Repeat((byte)0xFF, EntrySize).ToArray());
+            SetCount(rom, count - 1);
+            int ng = Find(rom, start[0], start[1]);
+            if (ng >= 0) W32(rom, NewGameEntryLiteral, 0x08000000u | (uint)(addr + ng * EntrySize));
+        }
+
+        public static bool IsDeleted(ROM rom, int index) { var b = rom.ReadBytesAt(Address(rom) + index * EntrySize, 2); return b[0] == 0xFF && b[1] == 0xFF; }
     }
 }

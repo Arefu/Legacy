@@ -123,8 +123,9 @@ with a 9-minute face-and-wait. Placed NPCs now use 0xB711 with StandWait or Wand
   (`Debug_LoadMapFromSelection`), 0xEBD8 (`Map_FindEntry`) and 0x195C, which is `&g_MapEntries[3]` (the new-game
   map). To add maps: copy the table to free space with room, patch those four words and the count. (HIGH;
   a ROM-wide search found no other pointer into the table from code.)
-- Two maps with the same `(zone, area)` are distinguished by `variation`; a `MapEntry`'s
-  `variationArray` holds `Map_VariationEntry*` (0x50 bytes), index `variation-1`.
+- Two maps can NOT share `(zone, area)`: `Map_FindEntry` matches only zone and area and returns the first (corrected
+  2026-11-29). `variation` is a parameter of the load (warps pass it), picking a layout from the ONE entry's
+  `variationArray` (`Map_VariationEntry*`, 0x50 bytes, index `variation-1`, no bounds check). Entry +2 is display-only.
 - **A new game starts on entry index 3** (Z1A4) at that variation's `defaultSpawn`. (HIGH)
 - `Map_Load(state, zone, area, spawn*, variation, flag)`; warp opcode
   `BytecodeVM_WarpToMapWithEntities` pops `y, x, variation, area, zone`.
@@ -210,7 +211,7 @@ objects DO fire -- at least this one, on defeat.
 - **Gameplay > Party**: the six NEW GAME slots (form, stats, four ability buttons with icons, sprite/ability warnings).
 - **Gameplay > Abilities**: create (copy, or a transformation), edit (name, HUD icons, animation, raw pointers), delete
   (custom abilities only; party slots are remapped), give to a party slot. Names live in a DBZKit block in the ROM
-  (`DrGero/AbilityNames.cs`, magic "DBZKANM1"); the game never reads it.
+  (`DrGero/AbilityNames.cs`, magic "DBZKANM2"); the game never reads it.
 - **Gameplay > Characters & forms**: the display rows (sprite, portrait, transformation links, advanced fields), add a copy.
 - **Gameplay > Enemies**: enemy stats and AI (`DBZKit/EnemyAiEditor.cs`, `src/DBZLOG2/docs/enemy_ai.md`).
 - **Engine > Patches** (EnginePatches.All: Keep Goku, debug menu on title idle) and **Engine > Map table** (extender).

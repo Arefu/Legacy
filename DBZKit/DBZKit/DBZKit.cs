@@ -44,6 +44,11 @@ namespace DBZKit
             AddEditorTab("Characters & forms", new FormsPage(_session));
             var enemies = new EnemyAiEditor(_session);
             AddEditorTab("Enemies", enemies);
+            AddEditorTab("Scouter", new ScouterPage(_session));
+            AddEditorTab("Level-ups", new LevelUpPage(_session));
+            AddEditorTab("Items", new ItemsPage(_session));
+            AddEditorTab("Story flags", new FlagsPage(_session));
+            AddEditorTab("Text", new TextPage(_session));
             // "Fix..." on a missing animation: open the Sprite editor on that sprite and the group the animation reads.
             void OpenSprite(int sprite, DrGero.Engine.AnimationCheck.Need need)
             {

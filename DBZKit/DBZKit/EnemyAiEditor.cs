@@ -66,7 +66,12 @@ namespace DBZKit
             _enemies.SelectedIndexChanged += (_, _) => { if (!_filling && _enemies.SelectedItems.Count == 1) { Flush(); SelectEnemy((int)_enemies.SelectedItems[0].Tag!); } };
             _filter.TextChanged += (_, _) => FillList();
             var left = new Panel { Dock = DockStyle.Left, Width = 470, Padding = new Padding(6) };
-            left.Controls.Add(_enemies); left.Controls.Add(_filter);
+            var copy = new Button { Text = "New enemy (copy of selected)", AutoSize = true };
+            copy.Click += (_, _) => CopyEnemy();
+            _deleteEnemy.Click += (_, _) => DeleteEnemy();
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, 4) };
+            bar.Controls.AddRange([copy, _deleteEnemy]);
+            left.Controls.Add(_enemies); left.Controls.Add(_filter); left.Controls.Add(bar);
 
             var simple = new TabPage("Stats & behaviour");
             simple.Controls.Add(BuildSimple());
@@ -116,7 +121,8 @@ namespace DBZKit
         {
             _stateCache.Clear();
             _reachByStat = [];
-            for (int s = 0, n = EnemyStats.Count(Rom!, Profile!); s < n; s++) _reachByStat[s] = Reachable(EnemyAI.StartState(Rom!, Profile!, s));
+            for (int s = 0, n = EnemyStats.Count(Rom!, Profile!); s < n; s++)
+                if (!EnemyStats.IsEmpty(Rom!, Profile!, s)) _reachByStat[s] = Reachable(EnemyAI.StartState(Rom!, Profile!, s));
             var placed = EnemyDesign.PlacedEnemies(Rom!);
             _sprites = EnemyDesign.SpritesByStat(placed);
             _scripted = ScriptScan.ScriptedAttacks(Rom!);
@@ -168,14 +174,62 @@ namespace DBZKit
                    $"changing this one only changes this fight. Others: {string.Join("; ", others.Select(s => $"#{s} {Where(s)}".TrimEnd()))}.";
         }
 
+        // ---- add / copy / delete enemy types --------------------------------------------------------------------------------
+        private readonly Button _deleteEnemy = new() { Text = "Delete", AutoSize = true, Enabled = false };
+
+        // A new stat entry, a copy of the selected one (stats, damage taken, AI, defeat behaviour). Placed enemies are given a type in
+        // Dragon Radar (enemy Properties > Enemy type).
+        private void CopyEnemy()
+        {
+            if (Rom == null || _stat < 0) return;
+            Flush();
+            try
+            {
+                int from = _stat;
+                int index = EnemyStats.AddEntry(Rom, Profile!, MapTable.ReadEntries(Rom), from);
+                Fill();
+                SelectInList(index);
+                Commit($"New enemy type {index}, a copy of {Name(from)} (#{from}). Place it with Dragon Radar: click an enemy > Enemy type.");
+            }
+            catch (InvalidOperationException ex) { Status.ForeColor = Color.DarkRed; Status.Text = ex.Message; }
+        }
+
+        private void DeleteEnemy()
+        {
+            if (Rom == null || _stat < 0) return;
+            string name = Name(_stat);
+            if (EnemyStats.WhyNotDelete(Rom, Profile!, MapTable.ReadEntries(Rom), _stat) is { } why) { Status.ForeColor = Color.DarkRed; Status.Text = $"Can't delete {name}: {why}"; return; }
+            if (MessageBox.Show($"Delete enemy type #{_stat} ({name})?", "Delete enemy type", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try
+            {
+                EnemyStats.Delete(Rom, Profile!, MapTable.ReadEntries(Rom), _stat);
+                int was = _stat;
+                _stat = -1;
+                Fill();
+                Commit($"Deleted enemy type #{was} ({name}).");
+            }
+            catch (InvalidOperationException ex) { Status.ForeColor = Color.DarkRed; Status.Text = ex.Message; }
+        }
+
+        private void SelectInList(int stat)
+        {
+            foreach (ListViewItem it in _enemies.Items)
+                if ((int)it.Tag! == stat) { it.Selected = true; it.EnsureVisible(); return; }
+            SelectEnemy(stat);
+        }
+
         private void SelectEnemy(int stat)
         {
+            _deleteEnemy.Enabled = stat >= EnemyStats.StockCount; // the game's own types can't be deleted; DeleteEnemy says why if it's in use
             _stat = stat;
             _views.Enabled = true;
             int placed = _placed.GetValueOrDefault(stat);
             _title.Text = Name(stat);
             _subtitle.Text = (placed == 0 ? "Not placed on any map (scripts may still spawn it)." :
-                $"{placed} placed ({Where(stat)}). A change here applies to all of them.") + Namesakes(stat);
+                $"{placed} placed ({Where(stat)}). A change here applies to all of them.") + Namesakes(stat)
+                + (ScouterPages.IsSupported(Rom!, Profile!) ? ScouterPages.ForEnemy(Rom!, Profile!, stat) is int page and >= 0
+                    ? $" Scouter page #{page} ({ScouterPages.Read(Rom!, Profile!, page).Name})."
+                    : " No Scouter page describes it, so it can't be scanned (point one at it on the Scouter page)." : "");
             _filling = true;
             if (EnemyStats.Read(Rom!, Profile!, stat) is { } e)
             {
@@ -187,7 +241,115 @@ namespace DBZKit
             }
             _filling = false;
             LoadDesign();
+            LoadDrops();
             LoadTree();
+        }
+
+        // ---- drops (DrGero.Engine.Drops): one roll per defeat, rows tried in order -------------------------------------------
+        private readonly DataGridView _drops = new()
+        {
+            Width = 760, Height = 170, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            BackgroundColor = SystemColors.Window, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
+        };
+        private readonly Label _dropsInfo = new() { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false };
+        private static readonly string[] WhenWords = ["Always", "Only if your HP isn't full", "Only if your EP isn't full", "Only if you have fewer than"];
+        private List<string> _itemNames = [];
+
+        private Control BuildDrops()
+        {
+            var item = new DataGridViewComboBoxColumn { HeaderText = "Drops", Width = 210, FlatStyle = FlatStyle.Flat };
+            var when = new DataGridViewComboBoxColumn { HeaderText = "When", Width = 220, FlatStyle = FlatStyle.Flat };
+            when.Items.AddRange([.. WhenWords]);
+            _drops.Columns.Add(item);
+            _drops.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Chance (%)", Width = 90 });
+            _drops.Columns.Add(when);
+            _drops.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "How many", Width = 80, ToolTipText = "For \"fewer than\": drop it only while you have fewer than this many." });
+            _drops.DataError += (_, e) => e.ThrowException = false;
+            _drops.CurrentCellDirtyStateChanged += (_, _) => { if (_drops.IsCurrentCellDirty) _drops.CommitEdit(DataGridViewDataErrorContexts.Commit); };
+            _drops.CellValueChanged += (_, e) => { if (!_filling && e.RowIndex >= 0) DropsChanged(); };
+            var add = new Button { Text = "Add a drop", AutoSize = true };
+            add.Click += (_, _) =>
+            {
+                if (_itemNames.Count == 0) return;
+                _filling = true; _drops.Rows.Add(_itemNames[0], "10", WhenWords[0], ""); _filling = false;
+                DropsChanged();
+            };
+            var remove = new Button { Text = "Remove the selected drop", AutoSize = true };
+            remove.Click += (_, _) => { if (_drops.CurrentRow is { } r) { _drops.Rows.Remove(r); DropsChanged(); } };
+            var buttons = new FlowLayoutPanel { AutoSize = true };
+            buttons.Controls.AddRange([add, remove]);
+            var box = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
+            box.Controls.AddRange([Heading("Drops"), _drops, buttons, _dropsInfo,
+                Note("When it's defeated the game rolls once (0-99) and tries the rows in order: the first row whose chance is reached and whose " +
+                     "condition holds drops its item. Chances add up, so 10% + 20% is a 30% chance of something. Grey rows are special rules the game " +
+                     "uses (e.g. story events); they are kept as they are.", 760)]);
+            return box;
+        }
+
+        private void LoadDrops()
+        {
+            _itemNames = Items.IsSupported(Rom!) ? [.. Items.ReadAll(Rom!).Select(i => $"{i.Id} {i.Name}")] : [];
+            var col = (DataGridViewComboBoxColumn)_drops.Columns[0];
+            col.Items.Clear(); col.Items.AddRange([.. _itemNames]);
+            _filling = true;
+            _drops.Rows.Clear();
+            var (rows, same, custom, total) = Drops.ForType(Rom!, MapTable.ReadEntries(Rom!), _stat);
+            foreach (var r in rows ?? [])
+            {
+                int i = _drops.Rows.Add();
+                var row = _drops.Rows[i];
+                if (r.IsSpecial)
+                {
+                    row.Tag = r;
+                    row.ReadOnly = true;
+                    row.DefaultCellStyle.ForeColor = SystemColors.GrayText;
+                    row.Cells[0].Value = r.Item >= 0 && r.Item < _itemNames.Count ? _itemNames[r.Item] : null;
+                    row.Cells[0].ToolTipText = "A special rule (a story event or another action), kept as it is.";
+                    row.Cells[1].Value = r.Chance.ToString();
+                    continue;
+                }
+                row.Cells[0].Value = r.Item < _itemNames.Count ? _itemNames[r.Item] : null;
+                row.Cells[1].Value = r.Chance.ToString();
+                row.Cells[2].Value = WhenWords[(int)r.Condition];
+                row.Cells[3].Value = r.Condition == Drops.When.FewerThan ? r.Count.ToString() : "";
+            }
+            _filling = false;
+            _dropsInfo.Text = total == 0 ? "None placed on a map, so there's nothing to set drops on."
+                : (same < total ? $"{same} of the {total} placed share these drops. " : $"All {total} placed share these drops. ")
+                + (custom > 0 ? $"{custom} play a conversation when defeated instead, so they drop nothing." : "")
+                + (rows?.Sum(r => r.Chance) is int sum and > 0 ? $" {100 - sum}% of the time it drops nothing." : "");
+            _drops.Enabled = total > 0;
+        }
+
+        private void DropsChanged()
+        {
+            if (_filling || _stat < 0) return;
+            int stat = _stat;
+            Later("drops", () => WriteDrops(stat));
+        }
+
+        private void WriteDrops(int stat)
+        {
+            if (Rom == null || stat != _stat) return;
+            _drops.EndEdit();
+            var rows = new List<Drops.Row>();
+            foreach (DataGridViewRow r in _drops.Rows)
+            {
+                if (r.Tag is Drops.Row special) { rows.Add(special); continue; }
+                int item = _itemNames.IndexOf(r.Cells[0].Value as string ?? "");
+                if (item < 0) continue;
+                if (!int.TryParse(r.Cells[1].Value?.ToString()?.TrimEnd('%'), out int chance) || chance is < 0 or > 100)
+                { Status.ForeColor = Color.DarkRed; Status.Text = "Not saved: a chance must be 0-100."; return; }
+                var when = (Drops.When)Math.Max(0, Array.IndexOf(WhenWords, r.Cells[2].Value as string ?? WhenWords[0]));
+                int count = 0;
+                if (when == Drops.When.FewerThan && (!int.TryParse(r.Cells[3].Value?.ToString(), out count) || count is < 1 or > 255))
+                { Status.ForeColor = Color.DarkRed; Status.Text = "Not saved: \"fewer than\" needs a number (1-255) in How many."; return; }
+                rows.Add(new Drops.Row(item, chance, when, item, count));
+            }
+            if (rows.Sum(r => r.Chance) > 100) { Status.ForeColor = Color.DarkRed; Status.Text = "Not saved: the chances add up to more than 100%."; return; }
+            var (changed, skipped) = Drops.SetForType(Rom, MapTable.ReadEntries(Rom), stat, rows);
+            Commit($"{Name(stat)}'s drops ({changed} placed enemies{(skipped > 0 ? $", {skipped} skipped" : "")}).");
+            LoadDrops();
         }
 
         // ---- Stats & behaviour ----------------------------------------------------------------------------------------------
@@ -263,7 +425,7 @@ namespace DBZKit
             ]);
 
             var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(10, 4, 6, 6) };
-            stack.Controls.AddRange([Heading("Stats"), stats, _special, _behaviourBox, _cutscene,
+            stack.Controls.AddRange([Heading("Stats"), stats, _special, _behaviourBox, _cutscene, BuildDrops(),
                 Note("Changes are saved into the working ROM as you make them; File > Save As writes the file. Taking damage, knockback and defeat " +
                      "keep working as before. Other enemy types that used the same AI are not changed.", 820)]);
             return stack;

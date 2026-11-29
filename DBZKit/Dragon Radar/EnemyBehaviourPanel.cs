@@ -36,8 +36,45 @@ namespace Dragon_Radar
         };
         private static string AttackWord(string attack) => AttackWords.GetValueOrDefault(attack, attack);
 
+        // Which enemy type (stat entry) this placed enemy is: any type in the ROM, including ones added in DBZKit.
+        private ComboBox _enemyType = null!;
+        private sealed record TypeChoice(int Index, string Text) { public override string ToString() => Text; }
+
+        private void FillEnemyTypes(int current)
+        {
+            _behaviourFilling = true;
+            _enemyType.BeginUpdate();
+            _enemyType.Items.Clear();
+            var cfg = _game!.Config;
+            for (int i = 0, n = EnemyStats.Count(_rom!, cfg); i < n; i++)
+            {
+                if (EnemyStats.IsEmpty(_rom!, cfg, i) || EnemyStats.Read(_rom!, cfg, i) is not { } e) continue;
+                var item = new TypeChoice(i, $"#{i} {EnemyStats.Name(_rom!, cfg, e) ?? "Enemy"} (HP {e.Hp:N0})");
+                _enemyType.Items.Add(item);
+                if (i == current) _enemyType.SelectedItem = item;
+            }
+            _enemyType.EndUpdate();
+            _behaviourFilling = false;
+        }
+
+        private void ChangeEnemyType()
+        {
+            if (_behaviourFilling || _enemyType.SelectedItem is not TypeChoice t || _selectedIndex < 0 || _selectedIndex >= _currentEntities.Count) return;
+            var entity = _currentEntities[_selectedIndex];
+            if (entity.Kind != EntityKind.Enemy || entity.StatIndex == t.Index) return;
+            if (entity.SourceAddress != 0) _rom!.PatchInt32(entity.SourceAddress + EnemyRecords.StatIndexOffset, t.Index);
+            _currentEntities[_selectedIndex] = entity with { StatIndex = t.Index }; // an unsaved one is written with it
+            _enemyTemplates = null;
+            _dirty = true;
+            statusLabel.Text = $"This enemy is now {t.Text}. Save the ROM to keep it.";
+            UpdatePropertiesPanel();
+        }
+
         private void BuildEnemyBehaviourPanel()
         {
+            _enemyType = WordBox([], 290);
+            _enemyType.MaxDropDownItems = 20;
+            _enemyType.SelectedIndexChanged += (_, _) => ChangeEnemyType();
             _behaviourStyle = WordBox(["Custom (as set below)", .. EnemyDesign.Styles.Select(s => $"{s.Name}: {s.Text}")], 290);
             _behaviourStyle.MaxDropDownItems = 12;
             _behaviourMove = WordBox(EnemyDesign.MovementWords);
@@ -89,7 +126,9 @@ namespace Dragon_Radar
 
             Label Heading(string text) => new() { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 8, 0, 2) };
             var stack = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Location = new Point(8, 0) };
-            stack.Controls.AddRange([Heading("Behaviour"), new Label { Text = "Start from", AutoSize = true, Margin = new Padding(0, 2, 0, 0) }, _behaviourStyle,
+            stack.Controls.AddRange([Heading("Enemy type"), _enemyType,
+                new Label { Text = "Any type in the ROM, including ones made in DBZKit (Gameplay > Enemies > New enemy).", AutoSize = true, MaximumSize = new Size(290, 0), ForeColor = SystemColors.GrayText },
+                Heading("Behaviour"), new Label { Text = "Start from", AutoSize = true, Margin = new Padding(0, 2, 0, 0) }, _behaviourStyle,
                 grid, Heading("Attacks"), attacks, _behaviourWarning, new Label { Text = "Give this behaviour to:", AutoSize = true, Margin = new Padding(0, 6, 0, 0) },
                 buttons, _behaviourNote]);
             _enemyBehaviourPanel = new Panel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Visible = false, Padding = new Padding(0, 0, 0, 8) };
@@ -103,6 +142,7 @@ namespace Dragon_Radar
         private void ShowEnemyBehaviour(Entity entity, EnemyStats.Entry stats)
         {
             if (!BehaviourSupported) { _enemyBehaviourPanel.Visible = false; return; }
+            FillEnemyTypes(entity.StatIndex);
             var d = EnemyDesign.Detect(_rom!, EnemyAI.StartState(_rom!, _game!.Config, entity.StatIndex));
             _behaviourLoaded = d;
             _behaviourFilling = true;

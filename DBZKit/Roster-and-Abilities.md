@@ -102,7 +102,9 @@ format and touching every one of those. **Not recommended.**
    the slot's four abilities. Options, easiest first:
    a. accept it and choose slot abilities that suit the characters that will use the slot;
    b. rewrite the slot's `abilityList` when swapping (needs a small new opcode = new code);
-   c. move the ability list into the display row (`unk_C` at +0x0C is a spare u32, ideal for 4 bytes) and
+   c. (DONE 2026-11-29, DrGero/CharacterAbilities.cs: row +0x09 = ability set id, hook in CharacterData_FindBySprite. NOTE `unk_C`
+      is NOT spare: the transform animation reads it as a u32 multiplier; +0x03 is the stat-card portrait; only +0x09..+0x0B are unused.)
+      Original idea: move the ability list into the display row and
       patch `Player_UseAbility` and `HUD_UpdateAbilityPanel` to read it from the row -- about two small
       Thumb edits, but they need testing.
 4. **Default party**: edit `CharacterDefaultStats_Table` (0x1D9548). Its single code reference is at 0x3EA0.

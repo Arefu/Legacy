@@ -268,6 +268,10 @@ namespace DBZKit
         private readonly CheckBox[] _fromStart = new CheckBox[4];
         private readonly Label[] _unlockedBy = new Label[4];
         private List<(int Slot, int Button, string Where)> _unlocks = [];
+        // Party membership: flags bit 0, set/cleared by script ops 79/91 (ScriptScan.PartyChanges).
+        private readonly CheckBox _inParty = new() { Text = "In the party when a new game starts", AutoSize = true, Margin = new Padding(3, 5, 3, 3) };
+        private readonly Label _partyWhen = new() { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 2, 3, 3), UseMnemonic = false };
+        private List<(int Slot, bool Joins, string Where)> _partyChanges = [];
         private readonly FlowLayoutPanel _warnings = ProblemPanel();
         private List<(int Slot, int Sprite, string Where)> _assignments = [];
         // Poses cutscenes make the player (whoever is being played) show: NPCFireKiBlast(0, ...) etc. (ScriptScan.ScriptedAttacks).
@@ -298,6 +302,14 @@ namespace DBZKit
             Row(stats, "Max HP", _hp); Row(stats, "Max EP", _ep);
             Row(stats, "STR", _str); Row(stats, "POW", _pow); Row(stats, "END", _end);
             Row(stats, "EXP", _exp); Row(stats, "Flags (hex)", _flags);
+            var member = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
+            member.Controls.AddRange([_inParty, _partyWhen]);
+            Row(stats, "Party", member);
+            _inParty.CheckedChanged += (_, _) =>
+            {
+                if (_filling || !TryHex(_flags.Text, out uint f)) return;
+                _flags.Text = Hex(_inParty.Checked ? f | 1u : f & ~1u); // writes through _flags' TextChanged
+            };
 
             var abil = Form2();
             for (int i = 0; i < 4; i++)
@@ -321,9 +333,9 @@ namespace DBZKit
                 };
             }
             // Every change is written a moment later (no Apply button); switching slots writes the one you were on first.
-            _form.SelectedIndexChanged += (_, _) => Changed();
+            _form.SelectedIndexChanged += (_, _) => { if (!_filling && _form.SelectedItem is Choice { Index: < 0, Value: int newSprite }) NewFormFor(newSprite); else Changed(); };
             foreach (var box in new[] { _hp, _ep, _str, _pow, _end, _exp }) box.ValueChanged += (_, _) => Changed();
-            _flags.TextChanged += (_, _) => { Changed(); if (!_filling) ShowUnlocks(); };
+            _flags.TextChanged += (_, _) => { Changed(); if (!_filling) { ShowUnlocks(); if (TryHex(_flags.Text, out uint f)) ShowMembership(f); } };
 
             var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12, 4, 6, 6) };
             right.Controls.AddRange([Heading("Character and stats"), stats,
@@ -344,6 +356,7 @@ namespace DBZKit
             _abilityList = RosterTables.ReadAbilities(Rom!);
             _assignments = DrGero.Quests.ScriptScan.FormAssignments(Rom!);
             _unlocks = DrGero.Quests.ScriptScan.AbilityUnlocks(Rom!);
+            _partyChanges = DrGero.Quests.ScriptScan.PartyChanges(Rom!);
             // Only the ki blast ones: every playable character can be the one played then. The one player Kamehameha (Zone 14 Area 3)
             // is a scene you play as Goku, and Gohan's Saiyan armour or Hercule have no Kamehameha pose, so checking it for all would be noise.
             _playerCutsceneNeeds = [.. DrGero.Quests.ScriptScan.ScriptedAttacks(Rom!).Where(a => a.Character == 0 && a.Opcode is 96 or 99)
@@ -351,8 +364,7 @@ namespace DBZKit
             var names = AbilityNames.ReadAll(Rom!, _abilityList.Count);
             int keep = _slots.SelectedIndices.Count > 0 ? _slots.SelectedIndices[0] : 0;
 
-            _form.Items.Clear();
-            for (int i = 0; i < _rows.Count; i++) _form.Items.Add(new Choice(i, FormLabel(_rows, i), (int)_rows[i].SpriteId));
+            FillForms();
             foreach (var c in _abilities)
             {
                 c.Items.Clear();
@@ -386,10 +398,61 @@ namespace DBZKit
             _str.Value = s.Str; _pow.Value = s.Pow; _end.Value = s.End;
             _exp.Value = Math.Min(s.Exp, (uint)int.MaxValue);
             _flags.Text = Hex(s.Flags);
+            ShowMembership(s.Flags);
             for (int a = 0; a < 4; a++) _abilities[a].SelectedIndex = s.Abilities[a] < _abilities[a].Items.Count ? s.Abilities[a] : -1;
             _filling = false;
             ShowUnlocks();
             CheckWarnings();
+        }
+
+        // Every form in the table, then every other sprite in the ROM: picking one of those makes a new form for it (a copy of the slot's
+        // current form with the new sprite and no transformation), so any character can be a party member.
+        private void FillForms()
+        {
+            _form.Items.Clear();
+            for (int i = 0; i < _rows.Count; i++) _form.Items.Add(new Choice(i, FormLabel(_rows, i), (int)_rows[i].SpriteId));
+            var used = _rows.Select(r => (int)r.SpriteId).ToHashSet();
+            for (int id = 7; id < 256; id++) // 1-6 mean "party slot n" to the engine
+                if (!used.Contains(id) && FrameImport.HasRecord(Rom!, id))
+                    _form.Items.Add(new Choice(-1, $"+ {CharacterName(id)} (sprite {id}): new form", id));
+        }
+
+        private void NewFormFor(int sprite)
+        {
+            if (Rom == null || Slot < 0) return;
+            try
+            {
+                var from = _rows[Math.Min(_party[Slot].DisplayIndex, _rows.Count - 1)];
+                var row = DisplayRow.FromBytes(from.ToBytes());
+                row.SpriteId = (byte)sprite;
+                row.Flags = 0; // a base form, not a transformation
+                int index = RosterTables.DisplayRowCount(Rom);
+                row.TransformedIndex = row.DetransformedIndex = (byte)index; // links to itself: it has no transformation
+                RosterTables.AddDisplayRow(Rom, row);
+                _rows = RosterTables.ReadDisplayRows(Rom);
+                _filling = true;
+                FillForms();
+                _form.SelectedIndex = index;
+                _filling = false;
+                Commit($"New form {index} for {CharacterName(sprite)} (sprite {sprite}); it keeps the portrait of form {_party[Slot].DisplayIndex}, change it on Characters & forms.");
+                Changed();
+            }
+            catch (Exception ex) { _filling = true; _form.SelectedIndex = _party[Slot].DisplayIndex; _filling = false; Status.ForeColor = Color.DarkRed; Status.Text = ex.Message; }
+        }
+
+        private void ShowMembership(uint flags)
+        {
+            bool was = _filling;
+            _filling = true;
+            _inParty.Checked = (flags & 1) != 0;
+            _filling = was;
+            var joins = _partyChanges.Where(p => p.Slot == Slot && p.Joins).Select(p => p.Where).Distinct().ToList();
+            var leaves = _partyChanges.Where(p => p.Slot == Slot && !p.Joins).Select(p => p.Where).Distinct().ToList();
+            string List(List<string> l) => string.Join("; ", l.Take(3)) + (l.Count > 3 ? $" (+{l.Count - 3})" : "");
+            _partyWhen.Text = (joins.Count > 0 ? "Joins: " + List(joins) : (flags & 1) != 0 ? "" : "NO script adds this slot, so it never joins.")
+                + (leaves.Count > 0 ? "\nLeaves: " + List(leaves) : "")
+                + "\nOnly slots in the party can be switched to. Scripts add and remove them (Zenkai: SetCharacterInPartyFlag / ClearCharacterInPartyFlag).";
+            _partyWhen.ForeColor = joins.Count == 0 && (flags & 1) == 0 ? Color.Firebrick : SystemColors.GrayText;
         }
 
         private void ShowUnlocks()
@@ -483,7 +546,9 @@ namespace DBZKit
         private readonly PictureBox _ready = new() { Size = new Size(96, 48), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
         private readonly PictureBox _cooling = new() { Size = new Size(96, 48), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
         private readonly ComboBox _anim = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
-        private readonly Label _ep = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3) };
+        // EP: what you need before it can be used, and what it takes (DrGero.Engine.AbilityCosts; they differ in the stock game).
+        private readonly NumericUpDown _epNeeds = Num(255), _epUses = Num(255);
+        private readonly Label _epNote = new() { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 7, 3, 3), UseMnemonic = false };
         private readonly Label _usedBy = new() { AutoSize = true, MaximumSize = new Size(520, 0), Margin = new Padding(3, 7, 3, 3) };
         private readonly ComboBox _giveSlot = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
         private readonly ComboBox _giveButton = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
@@ -499,7 +564,7 @@ namespace DBZKit
         public AbilitiesPage(EditSession session) : base(session)
         {
             Text = "Abilities";
-            _list.Columns.Add("#", 40); _list.Columns.Add("Name", 170); _list.Columns.Add("Animation", 120); _list.Columns.Add("EP", 40); _list.Columns.Add("Used by", 150);
+            _list.Columns.Add("#", 40); _list.Columns.Add("Name", 170); _list.Columns.Add("Animation", 120); _list.Columns.Add("EP", 60); _list.Columns.Add("Used by", 150);
             _list.SmallImageList = _icons;
             _list.SelectedIndexChanged += (_, _) => { if (!_filling) { Flush(); ShowAbility(); } };
 
@@ -527,7 +592,12 @@ namespace DBZKit
             pics.Controls.AddRange([_ready, new Label { Text = "ready  /  cooling", AutoSize = true, Margin = new Padding(6, 18, 6, 0) }, _cooling]);
             Row(main, "", pics);
             Row(main, "Animation", _anim);
-            Row(main, "EP cost", _ep);
+            var epLine = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            epLine.Controls.AddRange([new Label { Text = "needs", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, _epNeeds,
+                new Label { Text = "uses", AutoSize = true, Margin = new Padding(12, 7, 3, 3) }, _epUses, _epNote]);
+            Row(main, "EP", epLine);
+            _epNeeds.ValueChanged += (_, _) => Changed();
+            _epUses.ValueChanged += (_, _) => Changed();
             Row(main, "Used by", _usedBy);
 
             _giveButton.Items.AddRange(["Button 1", "Button 2", "Button 3", "Button 4"]);
@@ -586,9 +656,9 @@ namespace DBZKit
                 var a = _abilities[i];
                 _icons.Images.Add(Fit(AbilityIcon(a.ReadyIcon), new Size(48, 24)));
                 int? anim = AbilityAnimations.Get(Rom!, a);
-                int? ep = AbilityAnimations.EpCost(Rom!, a);
+                string ep = EpText(a);
                 var users = Enumerable.Range(0, party.Count).Where(s => party[s].Abilities.Contains((byte)i)).Select(SlotName).ToList();
-                _list.Items.Add(new ListViewItem([i.ToString(), _names[i], anim is int x ? AnimLabel(x) : "own code", ep?.ToString() ?? "-", users.Count > 0 ? string.Join(", ", users) : "-"], i));
+                _list.Items.Add(new ListViewItem([i.ToString(), _names[i], anim is int x ? AnimLabel(x) : "own code", ep, users.Count > 0 ? string.Join(", ", users) : "-"], i));
             }
             _list.EndUpdate();
 
@@ -629,13 +699,25 @@ namespace DBZKit
             if (!_anim.Items.Contains(label)) _anim.Items.Add(label);
             _anim.SelectedItem = label;
             _anim.Enabled = anim != null; // only the stock on-use routine can be re-pointed at another animation
-            _ep.Text = AbilityAnimations.EpCost(Rom!, a) is int ep ? ep.ToString() : "set by its own code";
+            int? needs = AbilityCosts.Needs(Rom!, a), uses = AbilityCosts.Uses(Rom!, a);
+            var (maxNeeds, maxUses) = AbilityCosts.Limits(Rom!, a);
+            _epNeeds.Maximum = maxNeeds; _epUses.Maximum = maxUses;
+            _epNeeds.Enabled = needs != null; _epNeeds.Value = Math.Clamp(needs ?? 0, 0, maxNeeds);
+            _epUses.Enabled = uses != null; _epUses.Value = Math.Clamp(uses ?? 0, 0, maxUses);
+            _epNote.Text = needs == null && uses == null ? "no EP cost (or set by its own code)"
+                : needs == null || uses == null ? "the other is set by its own code" : "you need at least the first to use it; it takes the second";
             _usedBy.Text = _list.Items[i].SubItems[4].Text;
             _delete.Enabled = i >= RosterTables.OriginalAbilityCount;
             _filling = false;
             ShowIcons();
             ShowFrames(a);
         }
+
+        // "20 / 10" = needs 20, uses 10.
+        private string EpText(AbilityEntry a) => (AbilityCosts.Needs(Rom!, a), AbilityCosts.Uses(Rom!, a)) switch
+        {
+            (null, null) => "-", (int n, int u) when n == u => n.ToString(), (var n, var u) => $"{n?.ToString() ?? "?"} / {u?.ToString() ?? "?"}",
+        };
 
         private void ShowIcons()
         {
@@ -663,6 +745,16 @@ namespace DBZKit
                 e.OnUse = AbilityAnimations.CloneWithAnimation(Rom, _abilities[i], want);
                 _filling = true; _onUse.Text = Hex(e.OnUse); _filling = false;
             }
+            try
+            {
+                var priced = AbilityCosts.Set(Rom, _abilities, i, e, _epNeeds.Enabled ? (int)_epNeeds.Value : null, _epUses.Enabled ? (int)_epUses.Value : null);
+                if (priced.IsReady != e.IsReady || priced.OnUse != e.OnUse)
+                {
+                    e = priced; // got its own copy of shared code
+                    _filling = true; _isReady.Text = Hex(e.IsReady); _onUse.Text = Hex(e.OnUse); _filling = false;
+                }
+            }
+            catch (InvalidOperationException ex) { Status.ForeColor = Color.DarkRed; Status.Text = "EP not changed: " + ex.Message; }
             RosterTables.WriteAbility(Rom, i, e);
             _abilities[i] = e;
             string name = _name.Text.Trim();
@@ -677,6 +769,7 @@ namespace DBZKit
             item.SubItems[1].Text = _names[i];
             int? anim = AbilityAnimations.Get(Rom, e);
             item.SubItems[2].Text = anim is int x ? AnimLabel(x) : "own code";
+            item.SubItems[3].Text = EpText(e);
             _list.Invalidate();
             ShowFrames(e);
             Commit($"ability {i} ({_names[i]}).");
@@ -809,6 +902,28 @@ namespace DBZKit
         private List<DisplayRow> _rows = [];
         private bool _filling;
         private readonly FlowLayoutPanel _cutscene = ProblemPanel();
+        private readonly CheckBox _ownAbilities = new() { Text = "This character has its own abilities", AutoSize = true, Margin = new Padding(3, 5, 3, 3) };
+        private readonly ComboBox[] _ownPick = new ComboBox[4];
+        private List<AbilityEntry> _abilityList = [];
+
+        private void OwnChanged()
+        {
+            if (_filling) return;
+            int i = Picked;
+            if (i < 0) return;
+            Later("own", () =>
+            {
+                if (Rom == null) return;
+                if (_ownAbilities.Checked && _ownPick.Any(p => p.SelectedIndex < 0)) { Status.ForeColor = Color.DarkRed; Status.Text = "Pick all four abilities ((none) for an empty button)."; return; }
+                try
+                {
+                    CharacterAbilities.Set(Rom, i, _ownAbilities.Checked ? [.. _ownPick.Select(p => (byte)p.SelectedIndex)] : null);
+                    _rows[i] = RosterTables.ReadDisplayRows(Rom)[i];
+                    Commit(_ownAbilities.Checked ? $"form {i} has its own abilities." : $"form {i} uses its slot's abilities.");
+                }
+                catch (InvalidOperationException ex) { Status.ForeColor = Color.DarkRed; Status.Text = ex.Message; }
+            });
+        }
 
         public FormsPage(EditSession session) : base(session)
         {
@@ -838,7 +953,17 @@ namespace DBZKit
             Row(main, "", _isTransformed);
             var adv = Form2();
             Row(adv, "Flags (hex)", _flags); Row(adv, "MinFrames", _minFrames); Row(adv, "MaxFrames", _maxFrames); Row(adv, "Transformed2", _t2);
-            Row(adv, "Unk3", _unk3); Row(adv, "Unk9", _unk9); Row(adv, "UnkA", _unkA); Row(adv, "UnkC (hex)", _unkC); Row(adv, "VTable (hex)", _vtable);
+            Row(adv, "Stat card portrait", _unk3); Row(adv, "UnkA", _unkA); Row(adv, "UnkC (hex)", _unkC); Row(adv, "VTable (hex)", _vtable);
+            // +0x09 is the "own abilities" set id (DrGero.Engine.CharacterAbilities), edited below rather than as a number.
+            var own = Form2();
+            own.Controls.Add(_ownAbilities); own.SetColumnSpan(_ownAbilities, 2);
+            for (int b = 0; b < 4; b++)
+            {
+                _ownPick[b] = PictureCombo(o => o is Choice { Value: AbilityEntry a } ? AbilityIcon(a.ReadyIcon) : null, 300);
+                _ownPick[b].SelectedIndexChanged += (_, _) => OwnChanged();
+                Row(own, $"Button {b + 1}", _ownPick[b]);
+            }
+            _ownAbilities.CheckedChanged += (_, _) => { foreach (var p in _ownPick) p.Enabled = _ownAbilities.Checked; OwnChanged(); };
             var advBox = new GroupBox { Text = "Advanced", AutoSize = true, Padding = new Padding(8) };
             advBox.Controls.Add(adv);
             // Every change is written a moment later (no Apply button); switching forms writes the one you were on first.
@@ -849,6 +974,10 @@ namespace DBZKit
             right.Controls.AddRange([Heading("Form"), main,
                 Note("Each row is one character FORM (Gohan, Super Saiyan Gohan, ...). A party slot points at a form; transformations move between forms. " +
                      "The sprite must exist in the sprite table and the portrait in Portrait_Table. Copy a form of the same kind so VTable/Unk3 fit."),
+                Heading("Own abilities"), own,
+                Note("Normally abilities belong to the party slot, so a character a script swaps into a slot uses that slot's four. Tick this and the slot " +
+                     "gets these four whenever a script makes it this character (Zenkai SetCharacterTransformation). Transforming (SSJ and back) keeps " +
+                     "the abilities as they are. The first time you use this, DBZKit adds a small patch to the game's code.", 520),
                 advBox, _cutscene]);
             Body.Controls.Add(right); Body.Controls.Add(left);
         }
@@ -861,6 +990,8 @@ namespace DBZKit
             _filling = true;
             int keep = Math.Max(0, Picked);
             _rows = RosterTables.ReadDisplayRows(Rom!);
+            _abilityList = RosterTables.ReadAbilities(Rom!);
+            foreach (var p in _ownPick) p.Items.Clear(); // refilled for the new list by ShowRow
             _list.BeginUpdate();
             _list.Items.Clear(); _pics.Images.Clear();
             _transformed.Items.Clear(); _reverts.Items.Clear();
@@ -897,6 +1028,15 @@ namespace DBZKit
             _unk3.Value = r.Unk3; _unk9.Value = r.Unk9; _unkA.Value = r.UnkA;
             _unkC.Text = Hex(r.UnkC); _vtable.Text = Hex(r.VTable);
             _preview.Image = SpriteIcon(r.SpriteId);
+            if (_ownPick[0].Items.Count != _abilityList.Count)
+            {
+                var names = AbilityNames.ReadAll(Rom!, _abilityList.Count);
+                foreach (var p in _ownPick) { p.Items.Clear(); for (int a = 0; a < _abilityList.Count; a++) p.Items.Add(new Choice(a, $"{a} - {names[a]}", _abilityList[a])); }
+            }
+            var own = CharacterAbilities.Get(Rom!, i);
+            _ownAbilities.Checked = own != null;
+            _ownAbilities.Enabled = CharacterAbilities.CanInstall(Rom!);
+            for (int b = 0; b < 4; b++) { _ownPick[b].SelectedIndex = own != null && own[b] < _ownPick[b].Items.Count ? own[b] : -1; _ownPick[b].Enabled = own != null; }
             _filling = false;
         }
 
@@ -918,7 +1058,8 @@ namespace DBZKit
             {
                 Flags = (byte)flags, SpriteId = (byte)_sprite.Value, PortraitIndex = (byte)_portrait.Value, Unk3 = (byte)_unk3.Value,
                 TransformedIndex = (byte)_transformed.SelectedIndex, DetransformedIndex = (byte)_reverts.SelectedIndex,
-                MinFrames = (byte)_minFrames.Value, MaxFrames = (byte)_maxFrames.Value, Transformed2 = (byte)_t2.Value, Unk9 = (byte)_unk9.Value,
+                MinFrames = (byte)_minFrames.Value, MaxFrames = (byte)_maxFrames.Value, Transformed2 = (byte)_t2.Value,
+                Unk9 = RosterTables.ReadDisplayRows(Rom)[i].Unk9, // the own-abilities set id, owned by OwnChanged
                 UnkA = (ushort)_unkA.Value, UnkC = uc, VTable = vt,
             };
             RosterTables.WriteDisplayRow(Rom, i, row);

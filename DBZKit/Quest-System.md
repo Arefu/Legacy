@@ -65,8 +65,9 @@ flag" names that made them look related. They've now been renamed in IDA and in
 Legacy's opcode table to keep them apart:
 
 **The one the quest log actually uses -- "story flags":** a flat bit array
-inside the save state, at `g_PartyState + 0x180` (at least 38 bytes / ~300 bits
-used). Set with opcode 27 (`SetStoryFlag`), cleared with opcode 28
+inside the save state, at `g_PartyState + 0xB4` (flag n = byte 0xB4 + n/8, bit n&7; 408 story flags, 0-306 used by the
+stock game, 307-407 free; corrected 2026-11-29, this used to say +0x180). Flags 408 and up are the SAME bits as the
+visited-area bits below, so never use them for story (see DrGero/StoryFlags.cs). Set with opcode 27 (`SetStoryFlag`), cleared with opcode 28
 (`ClearStoryFlag`), tested with opcode 19/20 (`StackTestStoryFlag`/
 `StackTestStoryFlagNot`) as above. These are ordinary opcodes -- any script
 anywhere in the game (an NPC's dialog, a map's entry script, a trigger zone) can
@@ -79,7 +80,7 @@ and `PartyState_TestMemberFlag` (opcode 128 `SetPartyMemberFlag` and opcode 23
 rename, which is exactly the confusion this section exists to clear up). These
 use a two-part key (category + sub-id) looked up through a 68-category table
 (`g_PartyMemberFlagCategories`) into a different bit region at
-`g_PartyState + 0x231`. Nothing in `QuestLog_Build` touches this at all. It looks
+`g_PartyState + 0xE7` (297 visited-area bits, set on every map load; corrected 2026-11-29, this used to say +0x231). Nothing in `QuestLog_Build` touches this at all. It looks
 like a per-character or per-encounter status system that happens to share code
 with the real story flags underneath, but it is a separate namespace. Don't
 confuse the two when reading a script -- if you see opcode 128 or 23, it's not

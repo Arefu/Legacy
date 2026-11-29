@@ -100,12 +100,43 @@ namespace DrGero
             return new Entry(index, BitConverter.ToInt32(b, 0), BitConverter.ToInt32(b, 4), BitConverter.ToInt32(b, 8), b[12], b[13], b[14]);
         }
 
-        /// <summary>How many entries are in use: the stock ones, plus added ones up to the first empty slot.</summary>
+        /// <summary>How many entries to list: the stock ones, plus added ones up to the last that isn't empty (a deleted one is all zero).</summary>
         public static int Count(ROM rom, Game game)
         {
-            int n = 0;
-            while (Read(rom, game, n) is { } e && (n < OriginalCount || e.Hp != 0 || e.Exp != 0)) n++;
+            int table = TableAddress(rom, game);
+            if (table <= 0) return 0;
+            int n = OriginalCount;
+            for (int i = OriginalCount, cap = Capacity(rom, table); i < cap && table + (i + 1) * EntrySize <= rom.Length; i++)
+                if (rom.ReadBytesAt(table + i * EntrySize, EntrySize).Any(b => b != 0)) n = i + 1;
             return n;
+        }
+
+        public const int StockCount = OriginalCount;
+
+        /// <summary>True for an entry that is all zero (never used, or deleted).</summary>
+        public static bool IsEmpty(ROM rom, Game game, int index) =>
+            index >= OriginalCount && rom.ReadBytesAt(TableAddress(rom, game) + index * EntrySize, EntrySize).All(b => b == 0);
+
+        /// <summary>
+        /// Why an entry can't be deleted, or null. Only added entries (not the game's own) that no placed enemy and no Scouter page uses:
+        /// entries are found by index, so the game's own can't move, and a used one would leave enemies pointing at nothing.
+        /// </summary>
+        public static string? WhyNotDelete(ROM rom, Game game, IEnumerable<MapEntry> entries, int index)
+        {
+            if (index < OriginalCount) return "It's one of the game's own enemy types. Those can be changed but not deleted.";
+            int users = CountUsers(rom, entries, index);
+            if (users > 0) return $"{users} placed enemies use it. Move or change them in Dragon Radar first.";
+            if (game.ScouterTableOffset != 0)
+                for (int i = 0; i < game.ScouterCount && game.ScouterTableOffset + i * 20 + 20 <= rom.Length; i++)
+                    if (U32(rom, game.ScouterTableOffset + i * 20 + 16) == index) return "A Scouter page points at it.";
+            return null;
+        }
+
+        /// <summary>Deletes an added, unused entry (zeroes it, so <see cref="AddEntry"/> can reuse the slot).</summary>
+        public static void Delete(ROM rom, Game game, IEnumerable<MapEntry> entries, int index)
+        {
+            if (WhyNotDelete(rom, game, entries, index) is { } why) throw new InvalidOperationException(why);
+            rom.WriteBytesAt(TableAddress(rom, game) + index * EntrySize, new byte[EntrySize]);
         }
 
         public static void Write(ROM rom, Game game, Entry e)

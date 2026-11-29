@@ -35,7 +35,9 @@ namespace DrGero.Rendering
         public const int RecordSize = 8;
         public const int ItemSize = 16;
         public const uint BarrierItemHandler = 0x0800F9A3;
-        public const int FirstNewStoryFlag = 500; // scripts in the shipped game use flags up to 480
+        // The shipped game uses story flags up to 306; 408 and up are the visited-area bits (PartyState +0xE7), so 500 (the old value)
+        // was the "visited Zone 4 Area 57" bit: a gate on it showed as broken once the player had been there.
+        public const int FirstNewStoryFlag = 307;
 
         private const int GraphicObjectsCountOffset = 0x24, GraphicObjectsPtrOffset = 0x28;
         private const int CollisionFieldOffset = 0x34, ShotMaskFieldOffset = 0x38;
@@ -520,8 +522,11 @@ namespace DrGero.Rendering
                 if (q + 2 >= b.Length || len >= 4) continue;
                 if (b[q + 1] == 0x02 && b[q + 2] is 19 or 20 or 27 or 28) { int r = p + 1; used.Add(ReadVarint(b, ref r)); }
             }
+            // Flags 408+ are the visited-area bits (set on every map load), so a new flag must come from the story range.
+            used.UnionWith(Engine.StoryFlags.Scan(rom).Select(s => s.Flag));
             int flag = FirstNewStoryFlag;
             while (used.Contains(flag)) flag++;
+            if (flag >= Engine.StoryFlags.VisitedAlias) throw new InvalidOperationException("No free story flag left (0-407 are all used).");
             return flag;
         }
 

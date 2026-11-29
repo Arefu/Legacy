@@ -1110,7 +1110,7 @@ namespace DrGero.Rendering
 
             for (int itemId = 0; itemId < maxId; itemId++)
             {
-                int entryBase = ItemTableOffset + (itemId * ItemEntrySize);
+                int entryBase = (Engine.Items.IsSupported(rom) ? Engine.Items.TableAddress(rom) : ItemTableOffset) + (itemId * ItemEntrySize); // the table may have been moved to add items
                 bool valid = false;
 
                 if (entryBase + ItemEntrySize <= rom.Length)
@@ -1150,7 +1150,7 @@ namespace DrGero.Rendering
 
             if (itemId >= 0)
             {
-                int entryBase = ItemTableOffset + (itemId * ItemEntrySize);
+                int entryBase = (Engine.Items.IsSupported(rom) ? Engine.Items.TableAddress(rom) : ItemTableOffset) + (itemId * ItemEntrySize); // the table may have been moved to add items
 
                 if (entryBase + ItemEntrySize <= rom.Length)
                 {

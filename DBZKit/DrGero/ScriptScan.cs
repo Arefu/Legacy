@@ -201,6 +201,22 @@ namespace DrGero.Quests
             return found;
         }
 
+        /// <summary>
+        /// Every script that adds a party slot to the party or takes it out: (slot, joins, where). Op 79 SetCharacterInPartyFlag(slot) sets
+        /// CharacterEntry.flags bit 0 (Character_GetActiveCount counts it; the L/select screen only offers slots with it), op 91
+        /// ClearCharacterInPartyFlag(slot) clears it. Slots are 0-5.
+        /// </summary>
+        public static List<(int Slot, bool Joins, string Where)> PartyChanges(ROM rom)
+        {
+            var found = new List<(int, bool, string)>();
+            byte[] b = rom.RawBytes;
+            foreach (var (label, addr) in EnumerateScripts(b))
+                foreach (var (_, index, pushed) in Calls(b, addr))
+                    if (index is 79 or 91 && pushed.Length >= 1 && pushed[^1] is long s)
+                        found.Add(((int)s, index == 79, label));
+            return found;
+        }
+
         /// <summary>The script action that makes a party slot take another form (BytecodeVM_SetCharacterTransformation(slot, spriteId)).</summary>
         public const int SetCharacterTransformation = 73;
 

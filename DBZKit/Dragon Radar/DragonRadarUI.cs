@@ -54,6 +54,7 @@ namespace Dragon_Radar
             BuildDecorVisiblePanel();
             BuildDecorTab();
             BuildEnemyStatsPanel();
+            BuildMapManagement();
             npcListView.MouseUp += npcListView_MouseUp;
             BuildViewportPanel();
             mapPictureBox.Paint += DrawViewportOverlay; // after mapPictureBox_Paint so it draws on top
@@ -1810,7 +1811,7 @@ namespace Dragon_Radar
             mapTreeView.BeginUpdate();
             mapTreeView.Nodes.Clear();
 
-            foreach (var zoneNode in MapTreeBuilder.Build(_game.MapEntries))
+            foreach (var zoneNode in MapTreeBuilder.Build(_game.MapEntries.Where(m => !(m.Zone == 0xFF && m.Area == 0xFF)))) // deleted maps (tombstones) hidden
             {
                 mapTreeView.Nodes.Add(BuildTreeNode(zoneNode));
             }
