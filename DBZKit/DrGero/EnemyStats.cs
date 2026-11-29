@@ -100,6 +100,14 @@ namespace DrGero
             return new Entry(index, BitConverter.ToInt32(b, 0), BitConverter.ToInt32(b, 4), BitConverter.ToInt32(b, 8), b[12], b[13], b[14]);
         }
 
+        /// <summary>How many entries are in use: the stock ones, plus added ones up to the first empty slot.</summary>
+        public static int Count(ROM rom, Game game)
+        {
+            int n = 0;
+            while (Read(rom, game, n) is { } e && (n < OriginalCount || e.Hp != 0 || e.Exp != 0)) n++;
+            return n;
+        }
+
         public static void Write(ROM rom, Game game, Entry e)
         {
             int at = TableAddress(rom, game) + e.Index * EntrySize;

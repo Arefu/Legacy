@@ -74,6 +74,19 @@ namespace DrGero.Engine
             _ => null,
         };
 
+        /// <summary>
+        /// Script attacks (ScriptScan.AttackOpcodes). Their commands switch the character to an animation of its own state table:
+        /// NPCFireKiBlast / NPCFireKiBlastAtEntity / NPCFireBigBangAtEntity -> animation 5 (+156, group 5), Update t>>4 for t &lt; 32 (2 frames);
+        /// NPCFireKamehameha -> animation 30 (+364, group 18), frame 0 then 1/2 (3 frames).
+        /// </summary>
+        public static Need? ForScriptedAttack(int opcode) => opcode switch
+        {
+            96 or 99 => new("Ki blast pose (scripted)", 5, 2),
+            142 => new("Big Bang pose (scripted)", 5, 2),
+            137 => new("Kamehameha pose (scripted)", 18, 3),
+            _ => null,
+        };
+
         /// <summary>Checks one sprite against one need.</summary>
         public static Problem? Check(ROM rom, int sprite, Need need)
         {

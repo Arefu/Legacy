@@ -90,6 +90,31 @@ namespace DrGero
             return found;
         }
 
+        /// <summary>The maps each stat entry is placed on ("Zone 14 Area 3"), in map-table order, without repeats.</summary>
+        public static Dictionary<int, List<string>> MapsByStat(ROM rom)
+        {
+            var map = new Dictionary<int, List<string>>();
+            int table = Engine.MapTable.Address(rom), maps = Engine.MapTable.Count(rom);
+            for (int m = 0; m < maps; m++)
+            {
+                int entry = table + m * Engine.MapTable.EntrySize;
+                if (entry + Engine.MapTable.EntrySize > rom.Length) break;
+                var e = rom.ReadBytesAt(entry, Engine.MapTable.EntrySize);
+                int count = e[4], list = BitConverter.ToInt32(e, 0x14) & 0x01FFFFFF;
+                if (count == 0 || list <= 0 || list + count * 4 > rom.Length) continue;
+                for (int i = 0; i < count; i++)
+                {
+                    int rec = BitConverter.ToInt32(rom.ReadBytesAt(list + i * 4, 4)) & 0x01FFFFFF;
+                    if (rec <= 0 || rec + 0x14 > rom.Length || BitConverter.ToUInt32(rom.ReadBytesAt(rec, 4)) != EnemyRecordHandler) continue;
+                    int stat = BitConverter.ToInt32(rom.ReadBytesAt(rec + 8, 4));
+                    string where = $"Zone {e[0]} Area {e[1]}";
+                    if (!map.TryGetValue(stat, out var l)) map[stat] = l = [];
+                    if (!l.Contains(where)) l.Add(where);
+                }
+            }
+            return map;
+        }
+
         /// <summary>Which sprites each enemy stat entry is placed with.</summary>
         public static Dictionary<int, SortedSet<int>> SpritesByStat(IEnumerable<(int Stat, int Sprite)> placed)
         {
@@ -109,6 +134,74 @@ namespace DrGero
 
         private const uint EnemyRecordHandler = 0x0800E77F; // MapScript_CreateEnemy
 
+        // ---- plain words ----------------------------------------------------------------------------------------------------
+        // For editors that shouldn't show pixels, sub-pixel speeds or per-frame chances: each setting is a short list of words that
+        // map to numbers. Reading picks the nearest word, so a stock enemy shows sensibly; writing uses the word's numbers.
+
+        public static readonly (string Word, int Pixels)[] SightWords =
+            [("Only right up close", 32), ("When you're nearby", 64), ("From across the screen", 112), ("From far away", 176)];
+        public static readonly (string Word, int Speed)[] SpeedWords =
+            [("Slow", 128), ("Normal", 192), ("Fast", 320), ("Very fast", 448)];
+        public static readonly string[] MovementWords = ["Chases you", "Keeps its distance", "Stays put"];
+        public static readonly string[] OftenWords = ["Rarely", "Sometimes", "Often", "Non-stop"];
+
+        // Per frame while it can attack. Close attacks only roll while touching the player, so they need a much higher chance.
+        private static readonly double[] RangedChance = [0.5, 1.5, 4, 10], MeleeChance = [3, 8, 20, 50];
+        private static readonly int[] RangedRest = [90, 60, 30, 15], MeleeRest = [45, 30, 20, 10];
+
+        public static int Nearest(IEnumerable<int> values, int v) =>
+            values.Select((x, i) => (d: Math.Abs(x - v), i)).OrderBy(t => t.d).First().i;
+
+        /// <summary>"Rarely" .. "Non-stop" (0-3) for an attack plan.</summary>
+        public static int OftenLevel(EnemyAttackPlan a)
+        {
+            var table = RangeOf(a.Attack) == AttackRange.Melee ? MeleeChance : RangedChance;
+            return table.Select((x, i) => (d: Math.Abs(Math.Log(Math.Max(a.ChancePercent, 0.01) / x)), i)).OrderBy(t => t.d).First().i;
+        }
+
+        /// <summary>An attack plan for "how often" level 0-3.</summary>
+        public static EnemyAttackPlan PlanFor(string attack, int often)
+        {
+            often = Math.Clamp(often, 0, 3);
+            bool melee = RangeOf(attack) == AttackRange.Melee;
+            return new EnemyAttackPlan
+            {
+                Attack = attack,
+                ChancePercent = RangeOf(attack) == AttackRange.Always ? 100 : (melee ? MeleeChance : RangedChance)[often],
+                RecoveryFrames = (melee ? MeleeRest : RangedRest)[often],
+            };
+        }
+
+        /// <summary>A design from plain choices (indexes into the word lists). Gives up chasing at twice its notice distance.</summary>
+        public static EnemyDesign FromWords(int movement, int speed, int sight, IEnumerable<(string Attack, int Often)> attacks, int hurtState = 3)
+        {
+            var d = new EnemyDesign
+            {
+                Movement = (EnemyMovement)Math.Clamp(movement, 0, 2),
+                Speed = SpeedWords[Math.Clamp(speed, 0, SpeedWords.Length - 1)].Speed,
+                SightPixels = SightWords[Math.Clamp(sight, 0, SightWords.Length - 1)].Pixels,
+                KeepDistancePixels = 56,
+                HurtState = hurtState,
+            };
+            d.LeashPixels = Math.Max(d.SightPixels * 2, 128);
+            foreach (var (attack, often) in attacks) d.Attacks.Add(PlanFor(attack, often));
+            return d;
+        }
+
+        /// <summary>Ready-made enemies to start from: a name, what it does, and the choices it sets.</summary>
+        public static readonly (string Name, string Text, int Movement, int Speed, int Sight, (string Attack, int Often)[] Attacks)[] Styles =
+        [
+            ("Brawler", "Runs at you and punches", 0, 1, 1, [("MeleeStrike", 2)]),
+            ("Shooter", "Keeps back and fires ki blasts", 1, 1, 2, [("FireKiBlast", 1)]),
+            ("Sniper", "Stays put and fires fast shots", 2, 1, 3, [("FireSmallShot", 2)]),
+            ("Bomber", "Keeps back and lobs bombs", 1, 0, 2, [("ThrowBomb", 1)]),
+            ("Charger", "Charges at you, punches up close", 0, 2, 2, [("DashTackle", 1), ("MeleeStrike", 1)]),
+            ("Fire breather", "Walks up and breathes fire", 0, 0, 1, [("BreatheFire", 1), ("MeleeStrike", 1)]),
+            ("Leech", "Grabs you and drains your HP", 0, 1, 1, [("GrabAndDrain", 1)]),
+            ("Kamikaze", "Rushes you and explodes", 0, 3, 2, [("SelfDestruct", 3)]),
+            ("Pest", "Chases you; touching it hurts", 0, 2, 1, [("ContactDamage", 0)]),
+        ];
+
         // ---- reading --------------------------------------------------------------------------------------------------------
         /// <summary>A design that matches the enemy's current AI as closely as the simple model allows.</summary>
         public static EnemyDesign Detect(ROM rom, int start)
@@ -120,8 +213,15 @@ namespace DrGero
 
             if (all.FirstOrDefault(n => n.Name == "IfSpottedPlayer") is { } spot) d.SightPixels = (int)Math.Round(Math.Sqrt(Math.Max(0, P(spot, 0))));
             d.LeashPixels = Math.Max(d.SightPixels * 2, 96);
+            // The game's leash: IfPlayerWithin(leash) ? movement : ChangeAIState(back to the start state). Its first child is the
+            // fight movement, so read that first (attack states line up with LineUpWithPlayer, which isn't how it moves).
+            var leashNode = all.FirstOrDefault(n => n.Name == "IfPlayerWithin" && n.Children.Count == 2 && n.Children[1].Name == "ChangeAIState" && P(n.Children[1], 0) == start);
+            var leashMove = leashNode?.Children[0];
             // Keep distance as this class writes it: IfPlayerWithin(keep) ? FleeFromPlayer : ChasePlayer.
-            if (all.FirstOrDefault(n => n.Name == "IfPlayerWithin" && n.Children.Count == 2 && n.Children[0].Name == "FleeFromPlayer" && n.Children[1].Name == "ChasePlayer") is { } keep)
+            if (leashMove is { Name: "Chance" } still && P(still, 0) == 0 && still.Children is [{ Name: "Done" }])
+                d.Movement = EnemyMovement.StandStill;
+            else if (leashMove is { Name: "ChasePlayer" } chaseMove) d.Speed = P(chaseMove, 0);
+            else if (all.FirstOrDefault(n => n.Name == "IfPlayerWithin" && n.Children.Count == 2 && n.Children[0].Name == "FleeFromPlayer" && n.Children[1].Name == "ChasePlayer") is { } keep)
             {
                 d.Movement = EnemyMovement.KeepDistance;
                 d.KeepDistancePixels = (int)Math.Round(Math.Sqrt(Math.Max(0, P(keep, 0))));
@@ -131,8 +231,7 @@ namespace DrGero
             else if (all.Any(n => n.Name is "BackAwayFromPlayer" or "FleeFromPlayer" or "LineUpWithPlayer")) d.Movement = EnemyMovement.KeepDistance;
             else d.Movement = EnemyMovement.StandStill;
             if (d.Movement == EnemyMovement.KeepDistance && d.Speed == 0 && all.FirstOrDefault(n => n.Name is "LineUpWithPlayer" or "BackAwayFromPlayer") is { } mv) d.Speed = P(mv, 0);
-            // The game's leash: IfPlayerWithin(leash) ? movement : ChangeAIState(back to the start state).
-            if (all.FirstOrDefault(n => n.Name == "IfPlayerWithin" && n.Children.Count == 2 && n.Children[1].Name == "ChangeAIState" && P(n.Children[1], 0) == start) is { } leash)
+            if (leashNode is { } leash)
                 d.LeashPixels = (int)Math.Round(Math.Sqrt(Math.Max(0, P(leash, 0))));
 
             // Chance -> ChangeAIState(s): the roll that sends the enemy to state s. An attack's chance and rest come from the state it is in.
@@ -248,6 +347,19 @@ namespace DrGero
         /// States only this stat entry can reach and that were added after the stock table (index &gt;= <see cref="EnemyAI.OriginalCount"/>),
         /// i.e. states an earlier design (or "own AI" copy) made for it. Safe to overwrite with a new design.
         /// </summary>
+        /// <summary>The AI states each stat entry can reach (for <see cref="OwnedStates"/>).</summary>
+        public static Dictionary<int, List<int>> ReachByStat(ROM rom, Game game)
+        {
+            var map = new Dictionary<int, List<int>>();
+            for (int s = 0, n = EnemyStats.Count(rom, game); s < n; s++) map[s] = EnemyAI.Reachable(rom, EnemyAI.StartState(rom, game, s));
+            return map;
+        }
+
+        /// <summary>
+        /// Writes the design for one stat entry, reusing the states an earlier design made for it alone. The one call an editor needs.
+        /// </summary>
+        public int WriteFor(ROM rom, Game game, int statIndex) => Write(rom, game, statIndex, OwnedStates(rom, game, statIndex, ReachByStat(rom, game)));
+
         public static List<int> OwnedStates(ROM rom, Game game, int statIndex, IReadOnlyDictionary<int, List<int>> reachByStat)
         {
             var mine = EnemyAI.Reachable(rom, EnemyAI.StartState(rom, game, statIndex));

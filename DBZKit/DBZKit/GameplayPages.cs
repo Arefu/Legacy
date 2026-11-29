@@ -264,8 +264,14 @@ namespace DBZKit
         private readonly NumericUpDown _hp = Num(65535, 1), _ep = Num(65535), _str = Num(65535), _pow = Num(65535), _end = Num(65535), _exp = Num(int.MaxValue);
         private readonly TextBox _flags = new() { Width = 110 };
         private readonly ComboBox[] _abilities = new ComboBox[4];
+        // Per button: usable from the start (flags bit 0x08 << button) and where the story unlocks it (ScriptScan.AbilityUnlocks).
+        private readonly CheckBox[] _fromStart = new CheckBox[4];
+        private readonly Label[] _unlockedBy = new Label[4];
+        private List<(int Slot, int Button, string Where)> _unlocks = [];
         private readonly FlowLayoutPanel _warnings = ProblemPanel();
         private List<(int Slot, int Sprite, string Where)> _assignments = [];
+        // Poses cutscenes make the player (whoever is being played) show: NPCFireKiBlast(0, ...) etc. (ScriptScan.ScriptedAttacks).
+        private List<AnimationCheck.Need> _playerCutsceneNeeds = [];
         private List<PartySlot> _party = [];
         private List<DisplayRow> _rows = [];
         private List<AbilityEntry> _abilityList = [];
@@ -300,21 +306,31 @@ namespace DBZKit
                 _abilities[i] = PictureCombo(o => o is Choice { Value: AbilityEntry a } ? AbilityIcon(a.ReadyIcon) : null, 320);
                 var edit = new LinkLabel { Text = "edit ability", AutoSize = true, Margin = new Padding(8, 7, 3, 3) };
                 edit.Click += (_, _) => { if (_abilities[button].SelectedItem is Choice c) OpenAbility?.Invoke(c.Index); };
+                _fromStart[i] = new CheckBox { Text = "usable from the start", AutoSize = true, Margin = new Padding(8, 5, 3, 3) };
+                _unlockedBy[i] = new Label { AutoSize = true, UseMnemonic = false, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 7, 3, 3), MaximumSize = new Size(380, 0) };
                 var line = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0) };
-                line.Controls.AddRange([_abilities[i], edit]);
+                line.Controls.AddRange([_abilities[i], edit, _fromStart[i], _unlockedBy[i]]);
                 Row(abil, $"Button {i + 1}", line);
                 _abilities[i].SelectedIndexChanged += (_, _) => Changed();
+                _fromStart[i].CheckedChanged += (_, _) =>
+                {
+                    if (_filling || !TryHex(_flags.Text, out uint f)) return;
+                    uint bit = DrGero.Quests.ScriptScan.AbilityUnlockBit(button);
+                    _flags.Text = Hex(_fromStart[button].Checked ? f | bit : f & ~bit); // writes through _flags' TextChanged
+                    ShowUnlocks();
+                };
             }
             // Every change is written a moment later (no Apply button); switching slots writes the one you were on first.
             _form.SelectedIndexChanged += (_, _) => Changed();
             foreach (var box in new[] { _hp, _ep, _str, _pow, _end, _exp }) box.ValueChanged += (_, _) => Changed();
-            _flags.TextChanged += (_, _) => Changed();
+            _flags.TextChanged += (_, _) => { Changed(); if (!_filling) ShowUnlocks(); };
 
             var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12, 4, 6, 6) };
             right.Controls.AddRange([Heading("Character and stats"), stats,
                 Note("STR / POW / END are scaled: 256 = 1.0. The form decides the sprite, portrait and transformations (Characters & forms page)."),
                 Heading("Ability buttons"), abil,
-                Note("Abilities belong to the slot, not the character: a character swapped into the slot by a script uses these four. Add or change abilities on the Abilities page."),
+                Note("Abilities belong to the slot, not the character: a character swapped into the slot by a script uses these four. Add or change abilities on the Abilities page. " +
+                     "A button is only usable once it is unlocked: from the start, or when the story unlocks it (L skips locked ones, and the menu says \"not available yet\")."),
                 _warnings]);
             Body.Controls.Add(right); Body.Controls.Add(left);
         }
@@ -327,6 +343,11 @@ namespace DBZKit
             _rows = RosterTables.ReadDisplayRows(Rom!);
             _abilityList = RosterTables.ReadAbilities(Rom!);
             _assignments = DrGero.Quests.ScriptScan.FormAssignments(Rom!);
+            _unlocks = DrGero.Quests.ScriptScan.AbilityUnlocks(Rom!);
+            // Only the ki blast ones: every playable character can be the one played then. The one player Kamehameha (Zone 14 Area 3)
+            // is a scene you play as Goku, and Gohan's Saiyan armour or Hercule have no Kamehameha pose, so checking it for all would be noise.
+            _playerCutsceneNeeds = [.. DrGero.Quests.ScriptScan.ScriptedAttacks(Rom!).Where(a => a.Character == 0 && a.Opcode is 96 or 99)
+                .Select(a => AnimationCheck.ForScriptedAttack(a.Opcode)!).DistinctBy(n => (n.Group, n.Frames))];
             var names = AbilityNames.ReadAll(Rom!, _abilityList.Count);
             int keep = _slots.SelectedIndices.Count > 0 ? _slots.SelectedIndices[0] : 0;
 
@@ -367,7 +388,24 @@ namespace DBZKit
             _flags.Text = Hex(s.Flags);
             for (int a = 0; a < 4; a++) _abilities[a].SelectedIndex = s.Abilities[a] < _abilities[a].Items.Count ? s.Abilities[a] : -1;
             _filling = false;
+            ShowUnlocks();
             CheckWarnings();
+        }
+
+        private void ShowUnlocks()
+        {
+            if (Slot < 0 || !TryHex(_flags.Text, out uint flags)) return;
+            _filling = true;
+            for (int b = 0; b < 4; b++)
+            {
+                bool start = (flags & DrGero.Quests.ScriptScan.AbilityUnlockBit(b)) != 0;
+                _fromStart[b].Checked = start;
+                var by = _unlocks.Where(u => u.Slot == Slot && u.Button == b).Select(u => u.Where).Distinct().ToList();
+                _unlockedBy[b].Text = start ? "" : by.Count > 0 ? "unlocked by " + string.Join("; ", by.Take(2)) + (by.Count > 2 ? $" (+{by.Count - 2})" : "")
+                    : "NEVER unlocked: this button can't be used";
+                _unlockedBy[b].ForeColor = !start && by.Count == 0 ? Color.Firebrick : SystemColors.GrayText;
+            }
+            _filling = false;
         }
 
         private PartySlot? Edited(out string? problem)
@@ -398,7 +436,7 @@ namespace DBZKit
             if (Rom == null || Edited(out _) is not { } s) { _warnings.Controls.Clear(); return; }
             var needs = s.Abilities.Distinct().Where(a => a < _abilityList.Count)
                 .Select(a => AbilityAnimations.Get(Rom, _abilityList[a]) is int anim ? AnimationCheck.ForPlayerAnimation(anim) : null)
-                .OfType<AnimationCheck.Need>().Distinct().ToList();
+                .OfType<AnimationCheck.Need>().Concat(_playerCutsceneNeeds).Distinct().ToList();
             var forms = AnimationCheck.SlotForms(_rows, s.DisplayIndex, Slot, _assignments);
             var problems = AnimationCheck.CheckAll(Rom, forms.Select(r => (int)_rows[r].SpriteId), needs);
             string FormOf(int sprite)
@@ -770,6 +808,7 @@ namespace DBZKit
         private readonly TextBox _flags = new() { Width = 110 }, _unkC = new() { Width = 110 }, _vtable = new() { Width = 110 };
         private List<DisplayRow> _rows = [];
         private bool _filling;
+        private readonly FlowLayoutPanel _cutscene = ProblemPanel();
 
         public FormsPage(EditSession session) : base(session)
         {
@@ -810,7 +849,7 @@ namespace DBZKit
             right.Controls.AddRange([Heading("Form"), main,
                 Note("Each row is one character FORM (Gohan, Super Saiyan Gohan, ...). A party slot points at a form; transformations move between forms. " +
                      "The sprite must exist in the sprite table and the portrait in Portrait_Table. Copy a form of the same kind so VTable/Unk3 fit."),
-                advBox]);
+                advBox, _cutscene]);
             Body.Controls.Add(right); Body.Controls.Add(left);
         }
 
@@ -835,6 +874,12 @@ namespace DBZKit
             _filling = false;
             if (_list.Items.Count > 0) { _list.Items[Math.Min(keep, _list.Items.Count - 1)].Selected = true; _list.Items[Math.Min(keep, _list.Items.Count - 1)].EnsureVisible(); }
             Status.Text = $"{_rows.Count} of {RosterTables.MaxDisplayRows} forms" + (RosterTables.DisplayRelocated(Rom!) ? " (table relocated)." : ".");
+            // Every character a cutscene makes attack (0 = the player, whose forms the Party page checks): does its sprite have the pose?
+            var scripted = DrGero.Quests.ScriptScan.ScriptedAttacks(Rom!).Where(a => a.Character != 0).ToList();
+            var problems = scripted.Select(a => (a, need: AnimationCheck.ForScriptedAttack(a.Opcode))).Where(x => x.need != null)
+                .Select(x => AnimationCheck.Check(Rom!, x.a.Character, x.need!)).OfType<AnimationCheck.Problem>().DistinctBy(p => (p.Sprite, p.Need.What)).ToList();
+            ShowProblems(_cutscene, problems, sp => $"Sprite {sp} ({scripted.First(a => a.Character == sp).Where})",
+                "Cutscenes make these characters attack, but their sprites lack the pose (the game would show garbage or crash):");
         }
 
         private void ShowRow()

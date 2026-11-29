@@ -1397,6 +1397,9 @@ namespace Dragon_Radar
             _enemyStatsPanel = new Panel { Dock = DockStyle.Top, Height = 360, Visible = false, AutoScroll = true };
             _enemyStatsPanel.Controls.Add(stack);
             propertiesTabPage.Controls.Add(_enemyStatsPanel);
+            BuildEnemyBehaviourPanel();
+            // Top-docked controls stack from the highest index down: a lower index than the stats puts it below them.
+            propertiesTabPage.Controls.SetChildIndex(_enemyBehaviourPanel, propertiesTabPage.Controls.GetChildIndex(_enemyStatsPanel));
             propertiesTabPage.AutoScroll = true; // the stats panel plus the text can be taller than the tab
         }
 
@@ -1406,6 +1409,7 @@ namespace Dragon_Radar
             if (_rom == null || _game == null || EnemyStats.Read(_rom, _game.Config, entity.StatIndex) is not { } s)
             {
                 _enemyStatsPanel.Visible = false;
+                _enemyBehaviourPanel.Visible = false;
                 return;
             }
             _enemyHp.Value = Math.Clamp(s.Hp, 0, (int)_enemyHp.Maximum);
@@ -1423,6 +1427,7 @@ namespace Dragon_Radar
                 + "To change the whole type, right-click it in NPCs > Place: Enemies."
                 : "Only this enemy uses these stats.";
             _enemyStatsPanel.Visible = true;
+            ShowEnemyBehaviour(entity, s); // how it moves and attacks, below the stats
         }
 
         private void ApplySelectedEnemyStats()
@@ -3338,6 +3343,7 @@ namespace Dragon_Radar
             _triggerActivationPanel.Visible = false; // and this for a trigger with a ROM record
             _decorVisiblePanel.Visible = false;      // and this for a saved decoration
             _enemyStatsPanel.Visible = false; // and this for an Enemy
+            _enemyBehaviourPanel.Visible = false;
 
             if (!hasSelection)
             {

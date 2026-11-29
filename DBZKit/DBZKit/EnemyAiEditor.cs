@@ -1,6 +1,7 @@
 using DrGero;
 using DrGero.Engine;
 using DrGero.IO;
+using DrGero.Quests;
 
 namespace DBZKit
 {
@@ -18,28 +19,32 @@ namespace DBZKit
 
         // ---- right: header + two views -------------------------------------------------------------------------------------
         private readonly Label _title = new() { Dock = DockStyle.Top, Height = 30, Padding = new Padding(6, 6, 6, 0), Font = new Font("Segoe UI", 13f, FontStyle.Bold), UseMnemonic = false };
-        private readonly Label _subtitle = new() { Dock = DockStyle.Top, Height = 24, Padding = new Padding(8, 2, 6, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false };
+        private readonly Label _subtitle = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(900, 0), Padding = new Padding(8, 2, 6, 0), ForeColor = SystemColors.GrayText, UseMnemonic = false };
         private readonly TabControl _views = new() { Dock = DockStyle.Fill };
 
         // Stats (stat entry; damage taken shown as a percentage, 128 = 100%).
         private readonly NumericUpDown _hp = Num(999999), _exp = Num(9999999), _str = Num(255), _pow = Num(255), _end = Num(255), _physTaken = Num(200), _kiTaken = Num(200);
 
-        // Behaviour (DrGero.EnemyDesign).
-        private readonly NumericUpDown _sight = Num(240), _leash = Num(480), _speed = Num(1024), _keep = Num(240);
-        private readonly ComboBox _movement = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
-        private readonly Label _speedText = new() { AutoSize = true, Margin = new Padding(6, 7, 3, 0), ForeColor = SystemColors.GrayText };
-        private readonly DataGridView _attacks = new()
-        {
-            Width = 870, Height = 200, AllowUserToAddRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None, BackgroundColor = SystemColors.Window, MultiSelect = false,
-        };
+        // Behaviour in plain words (DrGero.EnemyDesign word tables and ready-made styles); written a moment after each change.
+        private readonly ComboBox _style = Words(["Custom (as set below)", .. EnemyDesign.Styles.Select(s => $"{s.Name}: {s.Text}")], 360);
+        private readonly ComboBox _movement = Words(EnemyDesign.MovementWords), _speed = Words(EnemyDesign.SpeedWords.Select(w => w.Word)),
+                                  _sight = Words(EnemyDesign.SightWords.Select(w => w.Word));
+        private sealed record AttackRow(string Attack, CheckBox Use, ComboBox Often, Label Sprite, LinkLabel Fix);
+        private readonly List<AttackRow> _attackRows = [];
+        private readonly ToolTip _tips = new();
+        private readonly Label _behaviourWarning = new() { AutoSize = true, MaximumSize = new Size(820, 0), ForeColor = Color.DarkGoldenrod, Visible = false, Margin = new Padding(3, 6, 3, 2), UseMnemonic = false };
         private readonly Panel _special = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Visible = false, BackColor = Color.FromArgb(255, 246, 220), Padding = new Padding(8), Margin = new Padding(3, 8, 3, 8) };
         private readonly Label _specialText = new() { AutoSize = true, MaximumSize = new Size(800, 0), UseMnemonic = false };
         private readonly FlowLayoutPanel _behaviourBox = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
         private EnemyDesign? _design;
         private bool _simpleUnlocked; // the user chose to replace an AI with special moves by a plain design
 
-        private static readonly string[] MovementNames = ["Chases the player", "Keeps its distance", "Stands still"];
+        private static ComboBox Words(IEnumerable<string> words, int width = 200)
+        {
+            var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = width, MaxDropDownItems = 12 };
+            c.Items.AddRange([.. words]);
+            return c;
+        }
 
         private int _stat = -1;
         private bool _filling;
@@ -48,12 +53,16 @@ namespace DBZKit
         private readonly Dictionary<int, AIState> _stateCache = [];
         private Dictionary<int, List<int>> _reachByStat = [];
         private Dictionary<int, SortedSet<int>> _sprites = [];
+        private Dictionary<int, List<string>> _maps = [];
+        // Attacks cutscene scripts make characters do (ScriptScan.ScriptedAttacks), read once per Fill.
+        private List<(int Character, int Opcode, string Where)> _scripted = [];
+        private readonly FlowLayoutPanel _cutscene = ProblemPanel();
         private Dictionary<int, int> _placed = [];
 
         public EnemyAiEditor(EditSession session) : base(session)
         {
             Text = "Enemies";
-            _enemies.Columns.Add("Enemy", 150); _enemies.Columns.Add("HP", 60); _enemies.Columns.Add("Attacks", 210); _enemies.Columns.Add("#", 36);
+            _enemies.Columns.Add("Enemy", 150); _enemies.Columns.Add("HP", 60); _enemies.Columns.Add("Attacks", 210); _enemies.Columns.Add("#", 36); _enemies.Columns.Add("Where", 150);
             _enemies.SelectedIndexChanged += (_, _) => { if (!_filling && _enemies.SelectedItems.Count == 1) { Flush(); SelectEnemy((int)_enemies.SelectedItems[0].Tag!); } };
             _filter.TextChanged += (_, _) => FillList();
             var left = new Panel { Dock = DockStyle.Left, Width = 470, Padding = new Padding(6) };
@@ -100,13 +109,6 @@ namespace DBZKit
             .SelectMany(s => State(s).Behaviour.SelfAndDescendants().Concat(State(s).WhenHit.SelfAndDescendants()))
             .Where(n => n.Role == AINodeRole.Attack).Select(n => Pretty(n.Name)).Distinct().Order());
 
-        private static int StatCount(ROM rom, DrGero.Config.Game game)
-        {
-            int n = 0;
-            while (EnemyStats.Read(rom, game, n) is { } e && (n < 109 || e.Hp != 0 || e.Exp != 0)) n++;
-            return n;
-        }
-
         private string Name(int stat) =>
             EnemyStats.Read(Rom!, Profile!, stat) is { } e ? EnemyStats.Name(Rom!, Profile!, e) ?? $"Enemy {stat}" : $"Enemy {stat}";
 
@@ -114,9 +116,11 @@ namespace DBZKit
         {
             _stateCache.Clear();
             _reachByStat = [];
-            for (int s = 0; s < StatCount(Rom!, Profile!); s++) _reachByStat[s] = Reachable(EnemyAI.StartState(Rom!, Profile!, s));
+            for (int s = 0, n = EnemyStats.Count(Rom!, Profile!); s < n; s++) _reachByStat[s] = Reachable(EnemyAI.StartState(Rom!, Profile!, s));
             var placed = EnemyDesign.PlacedEnemies(Rom!);
             _sprites = EnemyDesign.SpritesByStat(placed);
+            _scripted = ScriptScan.ScriptedAttacks(Rom!);
+            _maps = EnemyDesign.MapsByStat(Rom!);
             _placed = EnemyDesign.PlacedByStat(placed);
             FillList();
             if (_stat >= 0 && _reachByStat.ContainsKey(_stat)) SelectEnemy(_stat);
@@ -135,7 +139,7 @@ namespace DBZKit
                 string name = Name(s), attacks = Attacks(s);
                 if (f.Length > 0 && !name.Contains(f, StringComparison.OrdinalIgnoreCase) && !attacks.Contains(f, StringComparison.OrdinalIgnoreCase)) continue;
                 var e = EnemyStats.Read(Rom, Profile!, s)!.Value;
-                _enemies.Items.Add(new ListViewItem([name, e.Hp.ToString("N0"), attacks.Length > 0 ? attacks : "-", s.ToString()]) { Tag = s, Selected = s == _stat });
+                _enemies.Items.Add(new ListViewItem([name, e.Hp.ToString("N0"), attacks.Length > 0 ? attacks : "-", s.ToString(), Where(s)]) { Tag = s, Selected = s == _stat });
             }
             _enemies.EndUpdate();
             _filling = false;
@@ -151,14 +155,27 @@ namespace DBZKit
                 }
         }
 
+        private string Where(int stat) => _maps.TryGetValue(stat, out var l) ? string.Join(", ", l) : "";
+
+        // Several entries can share a name (Cell has 10): the Scouter finds an enemy's page by comparing its stat-entry pointer
+        // (GetScouterIndexEntry), so every fight that has its own Scouter page has its own entry, even when the numbers are the same.
+        private string Namesakes(int stat)
+        {
+            string name = Name(stat);
+            var others = _reachByStat.Keys.Where(s => s != stat && Name(s) == name).ToList();
+            if (others.Count == 0) return "";
+            return $" One of {others.Count + 1} entries named {name}, one per fight with its own Scouter page (the game tells pages apart by entry), so " +
+                   $"changing this one only changes this fight. Others: {string.Join("; ", others.Select(s => $"#{s} {Where(s)}".TrimEnd()))}.";
+        }
+
         private void SelectEnemy(int stat)
         {
             _stat = stat;
             _views.Enabled = true;
             int placed = _placed.GetValueOrDefault(stat);
             _title.Text = Name(stat);
-            _subtitle.Text = placed == 0 ? "Not placed on any map (scripts may still spawn it)." :
-                $"{placed} placed on the maps. A change here applies to all of them (and to every map they are on).";
+            _subtitle.Text = (placed == 0 ? "Not placed on any map (scripts may still spawn it)." :
+                $"{placed} placed ({Where(stat)}). A change here applies to all of them.") + Namesakes(stat);
             _filling = true;
             if (EnemyStats.Read(Rom!, Profile!, stat) is { } e)
             {
@@ -196,50 +213,40 @@ namespace DBZKit
             Stat(l3, "Takes ki damage", _kiTaken, 60, "100% = normal, 50% = half, 0% = immune to ki attacks.");
             l3.Controls.Add(Caption("%"));
 
-            _movement.Items.AddRange(MovementNames);
-            _movement.SelectedIndexChanged += (_, _) => { _keep.Enabled = _movement.SelectedIndex == (int)EnemyMovement.KeepDistance; DesignChanged(); };
-            _speed.ValueChanged += (_, _) => { _speedText.Text = $"{_speed.Value / 256m:0.##} pixels per frame"; DesignChanged(); };
-            foreach (var b in new[] { _sight, _leash, _keep }) b.ValueChanged += (_, _) => DesignChanged();
-            var move = new TableLayoutPanel { ColumnCount = 3, AutoSize = true };
-            void Line(string caption, Control c, string after = "")
-            {
-                move.Controls.Add(Caption(caption)); move.Controls.Add(c); move.Controls.Add(Caption(after));
-            }
-            Line("Notices the player within", _sight, "pixels (not from behind)");
-            Line("Gives up beyond", _leash, "pixels, then goes back to its patrol");
-            Line("While fighting it", _movement);
-            Line("Moves at", _speed, "");
-            move.Controls.RemoveAt(move.Controls.Count - 1); move.Controls.Add(_speedText);
-            Line("Keeps this far away", _keep, "pixels");
+            // How it moves: three word lists, plus a list of ready-made enemies that fill everything in.
+            var move = new TableLayoutPanel { ColumnCount = 2, AutoSize = true };
+            void Line(string caption, Control c) { move.Controls.Add(Caption(caption)); move.Controls.Add(c); }
+            Line("Start from", _style);
+            Line("Moves", _movement);
+            Line("Speed", _speed);
+            Line("Notices you", _sight);
+            _style.SelectedIndexChanged += (_, _) => ApplyStyle();
+            _movement.SelectedIndexChanged += (_, _) => { _speed.Enabled = _movement.SelectedIndex != (int)EnemyMovement.StandStill; DesignChanged(); };
+            _speed.SelectedIndexChanged += (_, _) => DesignChanged();
+            _sight.SelectedIndexChanged += (_, _) => DesignChanged();
 
-            var attackCol = new DataGridViewComboBoxColumn { Name = "Attack", HeaderText = "Attack", Width = 150, FlatStyle = FlatStyle.Flat, DisplayStyle = DataGridViewComboBoxDisplayStyle.ComboBox };
-            attackCol.Items.AddRange([.. EnemyDesign.Catalogue.Select(c => Pretty(c.Name))]);
-            _attacks.Columns.Add(attackCol);
-            _attacks.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "What it does", ReadOnly = true, Width = 250 });
-            _attacks.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "How often (%)", Width = 100 });
-            _attacks.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Rest (frames)", Width = 95 });
-            _attacks.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Its sprite", ReadOnly = true, Width = 205 });
-            _attacks.Columns.Add(new DataGridViewLinkColumn { HeaderText = "", ReadOnly = true, Width = 50, TrackVisitedState = false });
-            // "Fix..." opens the Sprite editor on the enemy's sprite and the group the attack's animation reads.
-            _attacks.CellContentClick += (_, e) =>
+            // Attacks: one line each -- tick it, say how often, and whether the enemy's sprite has the pose for it.
+            var attacks = new TableLayoutPanel { ColumnCount = 4, AutoSize = true };
+            foreach (var (name, range, text) in EnemyDesign.Catalogue)
             {
-                if (e.RowIndex >= 0 && e.ColumnIndex == 5 && _attacks.Rows[e.RowIndex].Tag is AnimationCheck.Problem p) OpenSprite?.Invoke(p.Sprite, p.Need);
-            };
-            _attacks.DataError += (_, e) => e.ThrowException = false;
-            _attacks.CurrentCellDirtyStateChanged += (_, _) => { if (_attacks.IsCurrentCellDirty) _attacks.CommitEdit(DataGridViewDataErrorContexts.Commit); };
-            _attacks.RowsAdded += (_, e) => { for (int i = 0; i < e.RowCount; i++) Describe(_attacks.Rows[e.RowIndex + i]); };
-            _attacks.CellValueChanged += (_, e) =>
-            {
-                if (_filling || e.RowIndex < 0) return;
-                if (e.ColumnIndex == 0) Describe(_attacks.Rows[e.RowIndex]);
-                DesignChanged();
-            };
-            var add = new Button { Text = "Add an attack", AutoSize = true };
-            add.Click += (_, _) => { int r = _attacks.Rows.Add(Pretty("FireKiBlast"), "", "2", "30"); Describe(_attacks.Rows[r]); DesignChanged(); };
-            var remove = new Button { Text = "Remove the selected attack", AutoSize = true };
-            remove.Click += (_, _) => { if (_attacks.CurrentRow is { } r) { _attacks.Rows.Remove(r); DesignChanged(); } };
-            var attackButtons = new FlowLayoutPanel { AutoSize = true };
-            attackButtons.Controls.AddRange([add, remove]);
+                var use = new CheckBox { Text = Pretty(name), AutoSize = true, MinimumSize = new Size(170, 0), Margin = new Padding(3, 5, 6, 0) };
+                var often = Words(range == EnemyDesign.AttackRange.Always ? ["Always"] : EnemyDesign.OftenWords, 110);
+                often.SelectedIndex = range == EnemyDesign.AttackRange.Always ? 0 : 1;
+                var sprite = new Label { AutoSize = true, Margin = new Padding(8, 7, 3, 0), UseMnemonic = false };
+                var fix = new LinkLabel { Text = "Fix...", AutoSize = true, Visible = false, Margin = new Padding(4, 7, 3, 0) };
+                var row = new AttackRow(name, use, often, sprite, fix);
+                // "Fix..." opens the Sprite editor on the sprite and the frames the attack's animation reads.
+                fix.Click += (_, _) => { if (fix.Tag is AnimationCheck.Problem p) OpenSprite?.Invoke(p.Sprite, p.Need); };
+                _tips.SetToolTip(use, text);
+                use.CheckedChanged += (_, _) => { often.Enabled = use.Checked; DesignChanged(); };
+                often.SelectedIndexChanged += (_, _) => DesignChanged();
+                var spriteLine = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+                spriteLine.Controls.AddRange([sprite, fix]);
+                attacks.Controls.Add(use); attacks.Controls.Add(often);
+                attacks.Controls.Add(new Label { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 7, 3, 0) });
+                attacks.Controls.Add(spriteLine);
+                _attackRows.Add(row);
+            }
 
             var unlock = new Button { Text = "Use the simple view anyway", AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
             unlock.Click += (_, _) => { _simpleUnlocked = true; ShowSpecial(); };
@@ -249,15 +256,14 @@ namespace DBZKit
 
             _behaviourBox.Controls.AddRange([
                 Heading("Movement"), move,
-                Heading("Attacks"), _attacks, attackButtons,
-                Note("Close attacks (punch, grab, self-destruct) roll while the player is touching it; shots, bombs and fire make it line up with " +
-                     "the player first; charges start from up to its notice distance. How often is per frame while it can: 2% is about one attack a second, " +
-                     "10% up close is a quick punch. Rest is how long it waits afterwards (60 frames = 1 second). \"Its sprite\" says whether the enemy's " +
-                     "sprite has the frames that attack's animation shows; one without them would show garbage or crash.", 820),
+                Heading("Attacks"), attacks, _behaviourWarning,
+                Note("Tick the attacks it should use. Close attacks (punch, grab, explode) happen when it touches you; shots, bombs and fire make it " +
+                     "line up with you first. An attack is greyed out when its sprite has no pose for it (the game would show garbage or crash): " +
+                     "\"Fix...\" opens the sprite so you can add one. It stops chasing at twice its notice distance and goes back to its patrol.", 820),
             ]);
 
             var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(10, 4, 6, 6) };
-            stack.Controls.AddRange([Heading("Stats"), stats, _special, _behaviourBox,
+            stack.Controls.AddRange([Heading("Stats"), stats, _special, _behaviourBox, _cutscene,
                 Note("Changes are saved into the working ROM as you make them; File > Save As writes the file. Taking damage, knockback and defeat " +
                      "keep working as before. Other enemy types that used the same AI are not changed.", 820)]);
             return stack;
@@ -272,29 +278,69 @@ namespace DBZKit
             ["HitboxStrike"] = "Cell's strike", ["HitboxStrikeB"] = "Cell's strike (b)", ["SpecialAttack"] = "Tao's special", ["EnergyWaveAttack"] = "Ladybug's energy attack",
         };
         private static string Pretty(string name) => PrettyNames.GetValueOrDefault(name, name);
-        private static string Raw(string pretty) => PrettyNames.FirstOrDefault(kv => kv.Value == pretty).Key ?? pretty;
 
-        private void Describe(DataGridViewRow row)
+        // Whether every sprite this enemy is placed with has the attack's poses. Greys the attack out when not (unless the enemy
+        // already uses it: then it stays ticked, in red, so the user sees the problem instead of it vanishing).
+        private void CheckSprite(AttackRow row)
         {
-            string attack = Raw(row.Cells[0].Value as string ?? "");
-            row.Cells[1].Value = EnemyDesign.Catalogue.FirstOrDefault(c => c.Name == attack).Text ?? "";
-            row.Tag = null;
-            row.Cells[5].Value = "";
-            // How many punch animations its current AI uses (MeleeStrike's animCount); the plain view writes 1.
-            int anims = attack == "MeleeStrike" && _stat >= 0 && _reachByStat.TryGetValue(_stat, out var reach)
-                ? reach.SelectMany(st => State(st).Behaviour.SelfAndDescendants()).Where(n => n.Name == "MeleeStrike").Select(n => n.Params[0]).DefaultIfEmpty(1).Max() : 1;
-            var needs = AnimationCheck.ForEnemyAttack(attack, anims);
+            row.Fix.Visible = false; row.Fix.Tag = null;
+            row.Use.Enabled = true;
+            _tips.SetToolTip(row.Sprite, null);
+            var needs = AnimationCheck.ForEnemyAttack(row.Attack);
             var sprites = _sprites.GetValueOrDefault(_stat) ?? [];
-            if (needs.Length == 0) { row.Cells[4].Value = "no special frames needed"; row.Cells[4].Style.ForeColor = SystemColors.GrayText; return; }
-            if (sprites.Count == 0) { row.Cells[4].Value = "not placed on a map: can't check"; row.Cells[4].Style.ForeColor = SystemColors.GrayText; return; }
+            if (needs.Length == 0) { row.Sprite.Text = ""; return; }
+            if (sprites.Count == 0) { row.Sprite.Text = "not on a map: can't check its sprite"; row.Sprite.ForeColor = SystemColors.GrayText; return; }
             var problems = AnimationCheck.CheckAll(Rom!, sprites, needs);
-            if (problems.Count == 0) { row.Cells[4].Value = "has the frames"; row.Cells[4].Style.ForeColor = Color.ForestGreen; return; }
-            var first = problems[0];
-            row.Tag = first;
-            row.Cells[4].Value = $"NO {first.Need.What.ToUpperInvariant()}: will glitch";
-            row.Cells[4].ToolTipText = string.Join(Environment.NewLine, problems.Select(p => $"Sprite {p.Sprite}: {p.Detail}"));
-            row.Cells[4].Style.ForeColor = Color.Firebrick;
-            row.Cells[5].Value = "Fix...";
+            if (problems.Count == 0) { row.Sprite.Text = "sprite OK"; row.Sprite.ForeColor = Color.ForestGreen; return; }
+            row.Sprite.Text = $"sprite has no {problems[0].Need.What.ToLowerInvariant()}";
+            row.Sprite.ForeColor = Color.Firebrick;
+            _tips.SetToolTip(row.Sprite, string.Join(Environment.NewLine, problems.Select(p => $"Sprite {p.Sprite}: {p.Detail}")));
+            row.Fix.Tag = problems[0]; row.Fix.Visible = true;
+            row.Use.Enabled = row.Use.Checked;
+        }
+
+        private List<(string Attack, int Often)> ChosenAttacks() =>
+            [.. _attackRows.Where(r => r.Use.Checked).Select(r => (r.Attack, Math.Max(0, r.Often.SelectedIndex)))];
+
+        private static bool Always(string attack) => EnemyDesign.RangeOf(attack) == EnemyDesign.AttackRange.Always;
+
+        // Index into EnemyDesign.Styles of the ready-made enemy the controls show exactly, or -1.
+        private int MatchingStyle()
+        {
+            var chosen = ChosenAttacks().Select(a => (a.Attack, Always(a.Attack) ? 0 : a.Often)).OrderBy(a => a.Attack).ToList();
+            for (int i = 0; i < EnemyDesign.Styles.Length; i++)
+            {
+                var s = EnemyDesign.Styles[i];
+                if (s.Movement == _movement.SelectedIndex && (s.Speed == _speed.SelectedIndex || s.Movement == (int)EnemyMovement.StandStill)
+                    && s.Sight == _sight.SelectedIndex
+                    && s.Attacks.Select(a => (a.Attack, Always(a.Attack) ? 0 : a.Often)).OrderBy(a => a.Attack).SequenceEqual(chosen))
+                    return i;
+            }
+            return -1;
+        }
+
+        private void ApplyStyle()
+        {
+            if (_filling || _style.SelectedIndex <= 0) return;
+            var s = EnemyDesign.Styles[_style.SelectedIndex - 1];
+            _filling = true;
+            _movement.SelectedIndex = s.Movement;
+            _speed.SelectedIndex = s.Speed;
+            _speed.Enabled = s.Movement != (int)EnemyMovement.StandStill;
+            _sight.SelectedIndex = s.Sight;
+            var skipped = new List<string>();
+            foreach (var r in _attackRows)
+            {
+                var want = s.Attacks.FirstOrDefault(a => a.Attack == r.Attack);
+                bool can = r.Use.Enabled || r.Use.Checked;
+                if (want.Attack != null && !can) skipped.Add(Pretty(r.Attack));
+                r.Use.Checked = want.Attack != null && can;
+                if (want.Attack != null && r.Often.Items.Count > 1) r.Often.SelectedIndex = want.Often;
+                r.Often.Enabled = r.Use.Checked;
+                CheckSprite(r);
+            }
+            _filling = false;
+            DesignChanged(skipped.Count > 0 ? $"Its sprite can't do {string.Join(" or ", skipped)}, so that was left out (\"Fix...\" to add the pose)." : null);
         }
 
         private void LoadDesign()
@@ -302,18 +348,47 @@ namespace DBZKit
             _filling = true;
             _design = EnemyDesign.Detect(Rom!, EnemyAI.StartState(Rom!, Profile!, _stat));
             _simpleUnlocked = false;
-            _sight.Value = Math.Clamp(_design.SightPixels, 0, (int)_sight.Maximum);
-            _leash.Value = Math.Clamp(_design.LeashPixels, 0, (int)_leash.Maximum);
             _movement.SelectedIndex = (int)_design.Movement;
-            _keep.Enabled = _design.Movement == EnemyMovement.KeepDistance;
-            _speed.Value = Math.Clamp(_design.Speed, 0, (int)_speed.Maximum);
-            _speedText.Text = $"{_speed.Value / 256m:0.##} pixels per frame";
-            _keep.Value = Math.Clamp(_design.KeepDistancePixels, 0, (int)_keep.Maximum);
-            _attacks.Rows.Clear();
-            foreach (var a in _design.Attacks)
-                Describe(_attacks.Rows[_attacks.Rows.Add(Pretty(a.Attack), "", a.ChancePercent.ToString("0.##"), a.RecoveryFrames.ToString())]);
+            _speed.SelectedIndex = EnemyDesign.Nearest(EnemyDesign.SpeedWords.Select(w => w.Speed), _design.Speed);
+            _speed.Enabled = _design.Movement != EnemyMovement.StandStill;
+            _sight.SelectedIndex = EnemyDesign.Nearest(EnemyDesign.SightWords.Select(w => w.Pixels), _design.SightPixels);
+            foreach (var r in _attackRows)
+            {
+                var plan = _design.Attacks.FirstOrDefault(a => a.Attack == r.Attack);
+                r.Use.Checked = plan != null;
+                if (plan != null && r.Often.Items.Count > 1) r.Often.SelectedIndex = EnemyDesign.OftenLevel(plan);
+                r.Often.Enabled = r.Use.Checked;
+                CheckSprite(r);
+            }
+            _style.SelectedIndex = MatchingStyle() + 1;
             _filling = false;
+            ShowWarning(null);
             ShowSpecial();
+            ShowCutsceneAttacks();
+        }
+
+        private void ShowWarning(string? extra)
+        {
+            var lines = new List<string>();
+            if (extra != null) lines.Add(extra);
+            if (ChosenAttacks().Count == 0) lines.Add("No attacks ticked: it only moves around (touching it won't hurt either).");
+            if (_attackRows.Any(r => r.Use.Checked && r.Fix.Visible)) lines.Add("A ticked attack has no pose in its sprite: fix the sprite or untick it, or the game will glitch.");
+            _behaviourWarning.Text = string.Join("\n", lines);
+            _behaviourWarning.Visible = lines.Count > 0;
+        }
+
+        // Cutscene scripts can make this enemy's sprite attack too (NPCFireKiBlast etc.); those poses come from the same sprite.
+        private void ShowCutsceneAttacks()
+        {
+            var sprites = _sprites.GetValueOrDefault(_stat) ?? [];
+            var mine = _scripted.Where(a => sprites.Contains(a.Character)).ToList();
+            var problems = mine.Select(a => (a, need: AnimationCheck.ForScriptedAttack(a.Opcode)))
+                .Where(x => x.need != null).Select(x => AnimationCheck.Check(Rom!, x.a.Character, x.need!)).OfType<AnimationCheck.Problem>()
+                .DistinctBy(p => (p.Sprite, p.Need.What)).ToList();
+            ShowProblems(_cutscene, problems, sp => $"Sprite {sp}",
+                $"Cutscenes also make it attack ({string.Join(", ", mine.Select(a => a.Where).Distinct().Take(3))}{(mine.Select(a => a.Where).Distinct().Count() > 3 ? ", ..." : "")}):");
+            if (mine.Count > 0 && problems.Count == 0)
+                _cutscene.Controls.Add(new Label { Text = $"Cutscene attacks ({mine.Count}): its sprite has the frames.", AutoSize = true, ForeColor = Color.ForestGreen, Margin = new Padding(3, 6, 3, 2) });
         }
 
         // An enemy with moves the plain view can't express (bosses) keeps them until the user chooses to replace its AI.
@@ -327,9 +402,15 @@ namespace DBZKit
                                     "is locked here to keep them. Edit it in the AI tree tab, or use the simple view anyway (that replaces those moves).";
         }
 
-        private void DesignChanged()
+        private void DesignChanged(string? note = null)
         {
-            if (_filling || _stat < 0 || _design == null || (_design.Unsupported.Count > 0 && !_simpleUnlocked)) return;
+            if (_filling || _stat < 0 || _design == null) return;
+            _filling = true;
+            _style.SelectedIndex = MatchingStyle() + 1; // back to "Custom" unless it still matches a ready-made enemy
+            foreach (var r in _attackRows) CheckSprite(r);
+            _filling = false;
+            ShowWarning(note);
+            if (_design.Unsupported.Count > 0 && !_simpleUnlocked) return;
             int stat = _stat;
             Later("design", () => WriteDesign(stat));
         }
@@ -346,22 +427,7 @@ namespace DBZKit
         private void WriteDesign(int stat)
         {
             if (Rom == null || _design == null || stat != _stat) return;
-            _attacks.EndEdit();
-            var d = new EnemyDesign
-            {
-                SightPixels = (int)_sight.Value, LeashPixels = (int)_leash.Value, Movement = (EnemyMovement)Math.Max(0, _movement.SelectedIndex),
-                Speed = (int)_speed.Value, KeepDistancePixels = (int)_keep.Value, HurtState = _design.HurtState,
-            };
-            foreach (DataGridViewRow r in _attacks.Rows)
-            {
-                string attack = Raw(r.Cells[0].Value as string ?? "");
-                if (!EnemyDesign.Catalogue.Any(c => c.Name == attack)) continue;
-                if (!double.TryParse(r.Cells[2].Value?.ToString(), out double chance) || chance is < 0 or > 100)
-                { Status.ForeColor = Color.DarkRed; Status.Text = $"Not saved: how often for {Pretty(attack)} must be 0-100."; return; }
-                if (!int.TryParse(r.Cells[3].Value?.ToString(), out int rest) || rest is < 0 or > 6000)
-                { Status.ForeColor = Color.DarkRed; Status.Text = $"Not saved: rest for {Pretty(attack)} must be 0-6000 frames."; return; }
-                d.Attacks.Add(new EnemyAttackPlan { Attack = attack, ChancePercent = chance, RecoveryFrames = rest });
-            }
+            var d = EnemyDesign.FromWords(_movement.SelectedIndex, _speed.SelectedIndex, _sight.SelectedIndex, ChosenAttacks(), _design.HurtState);
             // Overwrite the states an earlier design made for this enemy instead of adding new ones every time.
             var reuse = EnemyDesign.OwnedStates(Rom, Profile!, stat, _reachByStat);
             d.Write(Rom, Profile!, stat, reuse);

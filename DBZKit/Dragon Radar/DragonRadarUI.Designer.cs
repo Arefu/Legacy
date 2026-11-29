@@ -315,9 +315,9 @@
             //
             // npcListView
             //
-            // Real sprite previews from the "Character IDs" folder (extracted separately,
-            // filenames are the hex sprite id -- see PopulateNpcList) instead of a bare
-            // numeric id input, so picking a character is recognition, not guessing.
+            // Real sprite previews decoded live from the loaded ROM via CharacterIconReader
+            // (see PopulateNpcList) instead of a bare numeric id input, so picking a character
+            // is recognition, not guessing.
             npcListView.Dock = DockStyle.Fill;
             npcListView.Location = new Point(0, 0);
             npcListView.Name = "npcListView";
