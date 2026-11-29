@@ -55,6 +55,7 @@ namespace DrGero.Engine
             if (!FrameImport.IsRomPtr(ptr, rom)) return result;
             int rec = (int)(ptr & 0x00FFFFFF);
             var palette = ReadPalette(rom, game);
+            var remap = FrameImport.ColourRemap(rom, rec); // colour variants (the snakes): the colours the game shows
             for (int g = 0; g < FrameImport.GroupsIn(rom, spriteId, game); g++)
                 for (int slot = 0; slot < 4; slot++)
                 {
@@ -68,6 +69,7 @@ namespace DrGero.Engine
                         try { tiles = Rendering.JCALG1.Decompress(rom, (int)(BitConverter.ToUInt32(d, 8) & 0x00FFFFFF)); }
                         catch { continue; }
                         if (tiles.Length < w * h) continue;
+                        FrameImport.ApplyColourRemap(tiles, remap);
                         var idx = TilesToIndices(tiles, w, h);
                         if ((d[7] & 0x10) != 0) FlipX(idx, w, h);
                         result.Add((FileStem(g, slot, f), w, h, Rendering.IndexedImage.FromIndices(idx, w, h, palette)));

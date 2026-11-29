@@ -331,7 +331,7 @@ namespace DBZKit
             }
             _fFilling = was;
             int sprite = SelectedSprite;
-            _title.Text = $"Sprite {sprite}";
+            _title.Text = $"Sprite {sprite}" + ColourVariantNote(sprite);
         }
 
         private async void FillThumbnails()
@@ -382,6 +382,29 @@ namespace DBZKit
         private DrGero.Engine.AnimationCheck.Need? _want;
         private int _wantSprite = -1;
         private readonly Label _wantText = new() { Dock = DockStyle.Top, AutoSize = false, Height = 0, Padding = new Padding(8, 6, 8, 6), BackColor = Color.FromArgb(255, 246, 220), UseMnemonic = false };
+
+        // A colour variant (record header +0x08 = a colour remap table, FrameImport.ColourRemap): the game recolours every frame of this sprite,
+        // including frames imported here. Names the sprite it shares its first frames with, when there is one without a table.
+        private string ColourVariantNote(int sprite)
+        {
+            if (_rom == null) return "";
+            uint p = BitConverter.ToUInt32(_rom.ReadBytesAt(FrameImport.IndexAddress(_rom) + sprite * 4, 4));
+            if (!FrameImport.IsRomPtr(p, _rom)) return "";
+            int rec = (int)(p & 0x00FFFFFF);
+            var table = FrameImport.ColourRemap(_rom, rec);
+            if (table == null) return "";
+            int changed = Enumerable.Range(1, 255).Count(i => table[i] != i);
+            uint first = BitConverter.ToUInt32(_rom.ReadBytesAt(rec + FrameImport.FirstGroup, 4));
+            int baseId = -1;
+            for (int id = 0; id < FrameImport.IndexCapacity && baseId < 0; id++)
+            {
+                uint q = BitConverter.ToUInt32(_rom.ReadBytesAt(FrameImport.IndexAddress(_rom) + id * 4, 4));
+                if (id == sprite || !FrameImport.IsRomPtr(q, _rom)) continue;
+                int r = (int)(q & 0x00FFFFFF);
+                if (FrameImport.ColourRemap(_rom, r) == null && BitConverter.ToUInt32(_rom.ReadBytesAt(r + FrameImport.FirstGroup, 4)) == first) baseId = id;
+            }
+            return $"  (colour variant{(baseId >= 0 ? $" of sprite {baseId}" : "")}: the game recolours {changed} colours, also in frames you import)";
+        }
 
         /// <summary>Opens the editor on a sprite and group to add the frames an animation needs (the Enemies / Party / Abilities "Fix...").</summary>
         public void Open(int sprite, DrGero.Engine.AnimationCheck.Need need)

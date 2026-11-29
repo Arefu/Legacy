@@ -509,6 +509,27 @@ namespace DrGero.Engine
             return ReadStockArray(rom, rec, BitConverter.ToUInt32(rom.ReadBytesAt(rec + slotOffset, 4))).Count;
         }
 
+        /// <summary>
+        /// The sprite's colour remap table (record header +0x08), or null. Entity_InitSpriteVramAlloc copies it to entity+0x24 and the frame
+        /// uploader decodes tiles through it (sub_300029C for stored frames, the remapping JCALG1 at 0x03000958 for compressed ones):
+        /// every non-zero palette index p becomes table[p]. That is how colour variants share one set of frames: the four snakes
+        /// (sprites 115, 116, 118, 119) point at the same frames and differ only here (5 entries each, e.g. 219 -> 75). 45 sprites have one.
+        /// </summary>
+        public static byte[]? ColourRemap(ROM rom, int recordAddress)
+        {
+            if (recordAddress < 0 || recordAddress + 12 > rom.Length) return null;
+            uint t = BitConverter.ToUInt32(rom.ReadBytesAt(recordAddress + 8, 4));
+            if (!IsRomPtr(t, rom) || (int)(t & 0x00FFFFFF) + 256 > rom.Length) return null;
+            return rom.ReadBytesAt((int)(t & 0x00FFFFFF), 256);
+        }
+
+        /// <summary>Recolours decoded 8bpp pixels the way the game does (index 0, transparent, is never remapped).</summary>
+        public static void ApplyColourRemap(byte[] pixels, byte[]? table)
+        {
+            if (table == null) return;
+            for (int i = 0; i < pixels.Length; i++) if (pixels[i] != 0) pixels[i] = table[pixels[i]];
+        }
+
         public static Bitmap? RenderSlot(ROM rom, int spriteId, int slotOffset, int frame = 0)
         {
             try
@@ -522,6 +543,7 @@ namespace DrGero.Engine
                 int w = d[2], h = d[3];
                 if (w == 0 || h == 0 || w % 8 != 0 || h % 8 != 0) return null;
                 var tiles = Rendering.JCALG1.Decompress(rom, (int)(BitConverter.ToUInt32(d, 8) & 0x00FFFFFF));
+                ApplyColourRemap(tiles, ColourRemap(rom, recAddr)); // show this sprite's colours, as the game does
                 if (tiles.Length < w * h) return null;
                 var pal = Rendering.ItemIconReader.ReadOBJPalette(rom, new Config.Game { OBJPaletteOffset = ObjPalette, CharacterSpriteIndexOffset = CharacterSpriteIndex });
                 // Tiles (8x8, left to right, top to bottom) to row-major indices, then one bitmap copy.

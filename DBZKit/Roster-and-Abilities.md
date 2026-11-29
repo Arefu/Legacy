@@ -126,6 +126,11 @@ relocation. The swap-in-game mechanic (section 4) needs no tool -- it is the exi
 3. Every frame `sub_8007A84` takes `descriptor = *(entity+0x4C + 4*facing) + 12*frame` (each facing points at an ARRAY of 12-byte
    descriptors `{s8 x, s8 y, u8 w, u8 h, u32 attr, ResourceHeader* tiles}`) and `sub_8007772` decompresses its tiles to VRAM.
 
+Colour variants: record header +0x08 is a colour remap table (0 = none). When set, `Entity_UploadFrameTiles` decodes the tiles through it
+(`Resource_DecodeWithColourRemap`: every non-zero palette index p becomes table[p]), so several sprites share one set of frames in
+different colours. The four snakes are one example: 115 purple (no table), 116 blue, 118 green, 119 red, same frames. 45 sprites have a
+table. DBZKit's previews and dumps apply it (`FrameImport.ColourRemap`), and frames imported into a variant are recoloured by the game too.
+
 So an animation needs all four facings of its group to point at arrays with at least as many frames as it steps through, inside the
 sprite's own record (past a short record the bytes are the next sprite's). Groups and frame counts, from each state's Enter/Update:
 player Ki Blast g5 x3, Scatter Shot g5 x2, Masenko / Big Bang / Burning g5 x1, Kamehameha / Special Beam Cannon g18 x1,

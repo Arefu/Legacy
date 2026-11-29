@@ -1324,6 +1324,7 @@ namespace DrGero.Rendering
             if (tileDataPtr == 0) return null;
 
             byte[] tileData = JCALG1.Decompress(rom, tileDataPtr);
+            Engine.FrameImport.ApplyColourRemap(tileData, Engine.FrameImport.ColourRemap(rom, recordPtr)); // the sprite's own colours
             int neededBytes = tilesWide * tilesTall * BytesPerTile;
             if (tileData.Length < neededBytes) return null;
 
@@ -1407,6 +1408,7 @@ namespace DrGero.Rendering
                     if (tileDataPtr == 0) continue;
 
                     byte[] tileData = JCALG1.Decompress(rom, tileDataPtr);
+                    Engine.FrameImport.ApplyColourRemap(tileData, Engine.FrameImport.ColourRemap(rom, recordPtr)); // the sprite's own colours
                     int neededBytes = tilesWide * tilesTall * BytesPerTile;
                     if (tileData.Length < neededBytes) continue;
 
